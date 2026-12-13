@@ -123,7 +123,10 @@ float g_flNormalGreen < Default( 1.0 ); Range( -1.0, 1.0 ); >;
 	float3 tint = texel.rgb * lerp( float3( 1, 1, 1 ), i.vVertexColor.rgb, g_flVertexColors );
 	return float4( lerp( float3( 1, 1, 1 ), tint, texel.a ), 1 );
 #elif ( S_BLEND == 2 )
-	float3 added = texel.rgb * texel.a * lerp( float3( 1, 1, 1 ), i.vVertexColor.rgb, g_flVertexColors );
+	// The game added glows in gamma space, where a 0.3 lift is subtle; the same value added to linear light is about
+	// four times brighter. Work it out in gamma space and convert, so stacked glow spheres stay a soft haze.
+	float3 gammaColour = pow( max( texel.rgb, 0 ), 1.0 / 2.2 ) * lerp( float3( 1, 1, 1 ), i.vVertexColor.rgb, g_flVertexColors );
+	float3 added = pow( saturate( gammaColour * texel.a ), 2.2 );
 	return float4( added, 1 );
 #endif
 
