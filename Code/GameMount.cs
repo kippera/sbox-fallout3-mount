@@ -172,7 +172,9 @@ public sealed class GameMount : BaseGameMount
 					ai is { Length: >= 1 } ? ai[0] : 1,
 					ai is { Length: >= 2 } ? ai[1] : 2,
 					ai is { Length: >= 20 } && ai[14] != 0 ? BitConverter.ToInt32( ai, 16 ) : 0 );
-				context.Add( ResourceType.PrefabFile, $"npcs/{name}.prefab", new CreaturePrefab( $"mount://fallout3/creatures/{name}.vmdl", skeleton, size, stats ) );
+				var npc = new CreaturePrefab( $"mount://fallout3/creatures/{name}.vmdl", skeleton, size, stats );
+				npc.Tags.Add( "npc" );
+				context.Add( ResourceType.PrefabFile, $"npcs/{name}.prefab", npc );
 			}
 		}
 	}
