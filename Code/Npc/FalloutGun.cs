@@ -97,6 +97,24 @@ public sealed class FalloutGun : BaseCombatWeapon
 
 	public override void SecondaryAttack() { }
 
+	/// <summary>Fallout's own field of view, the one its sights' zoom is given against.</summary>
+	const float GameFieldOfView = 75f;
+
+	float zoom;
+
+	/// <summary>
+	/// Aiming down the sights zooms to the gun's own sights field of view (a hunting rifle further than a pistol),
+	/// as a share of the game's 75 degrees so it follows whatever field of view the player plays at, easing in and out.
+	/// </summary>
+	protected override void ModifyCamera( CameraComponent camera, ref CameraView view )
+	{
+		zoom = MathX.Approach( zoom, Aiming ? 1f : 0f, Time.Delta * 6f );
+		if ( zoom <= 0f || Player is not { SightFov: > 1f } player ) return;
+
+		float sights = view.FieldOfView * Math.Clamp( player.SightFov / GameFieldOfView, 0.2f, 1f );
+		view.FieldOfView = MathX.Lerp( view.FieldOfView, sights, zoom * zoom * (3f - 2f * zoom) );
+	}
+
 	/// <summary>
 	/// One shot: aimed down the player's view, leaving the muzzle. Beams hit at once and draw the game's beam; other
 	/// shots fly as the game's projectiles. Spends a round, plays the shot and flash, and the fire animation.
