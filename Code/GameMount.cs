@@ -319,8 +319,12 @@ public sealed partial class GameMount : BaseGameMount
 		uint Ref( string field ) => weapon.Field( field ) is { Length: >= 4 } bytes ? file.Global( BitConverter.ToUInt32( bytes, 0 ) ) : 0;
 
 		string firstPerson = null;
+		var swaps = new List<string>();
 		if ( Form( file, weapon.Field( "WNAM" ) is { Length: >= 4 } wnam ? BitConverter.ToUInt32( wnam, 0 ) : 0 ) is { } stat )
+		{
 			firstPerson = stat.Record.String( "MODL" );
+			swaps = AlternateTextures( stat.File, stat.Record );
+		}
 
 		string ammo = null;
 		if ( Form( file, weapon.Field( "NAM0" ) is { Length: >= 4 } nam0 ? BitConverter.ToUInt32( nam0, 0 ) : 0 ) is { } ammoForm )
@@ -340,7 +344,34 @@ public sealed partial class GameMount : BaseGameMount
 			EquipSound = Ref( "NAM9" ),
 			UnequipSound = Ref( "NAM8" ),
 			Value = weapon.Field( "DATA" ) is { Length: >= 4 } data ? BitConverter.ToInt32( data, 0 ) : 0,
+			FirstPersonTextures = swaps,
 		};
+	}
+
+	/// <summary>
+	/// A record's alternate textures (MODS): a count, then per shape its name (length and text), a texture set (TXST:
+	/// TX00 diffuse, TX01 normal) and an index. As "shape|diffuse|normal".
+	/// </summary>
+	List<string> AlternateTextures( EsmFile file, EsmRecord record )
+	{
+		var list = new List<string>();
+		if ( record.Field( "MODS" ) is not { Length: >= 4 } mods ) return list;
+		int count = BitConverter.ToInt32( mods, 0 ), at = 4;
+		for ( int i = 0; i < count && at + 4 <= mods.Length; i++ )
+		{
+			int length = BitConverter.ToInt32( mods, at );
+			at += 4;
+			if ( length < 0 || at + length + 8 > mods.Length ) break;
+			var shape = System.Text.Encoding.Latin1.GetString( mods, at, length ).TrimEnd( '\0' );
+			at += length;
+			uint set = BitConverter.ToUInt32( mods, at );
+			at += 8;
+			if ( Form( file, set ) is not { Record.Type: "TXST" } textures ) continue;
+			var diffuse = textures.Record.String( "TX00" );
+			if ( string.IsNullOrEmpty( diffuse ) ) continue;
+			list.Add( $"{shape}|{diffuse}|{textures.Record.String( "TX01" ) ?? ""}" );
+		}
+		return list;
 	}
 
 	const string FirstPersonFolder = "meshes\\characters\\_1stperson\\";
@@ -369,7 +400,7 @@ public sealed partial class GameMount : BaseGameMount
 			var clips = FirstPersonClips( prefix, dnam );
 			if ( clips.Count == 0 ) continue;
 
-			context.Add( ResourceType.Model, $"weapons/firstperson/{slug}", new ViewModelLoader( gunModel, clips ) { Flags = ResourceFlags.DeveloperOnly } );
+			context.Add( ResourceType.Model, $"weapons/firstperson/{slug}", new ViewModelLoader( gunModel, clips, player.FirstPersonTextures ) { Flags = ResourceFlags.DeveloperOnly } );
 			var rig = $"mount://{Ident}/weapons/firstperson/{slug}.vmdl";
 			var world = EffectModelPath( player.WorldModel );
 			var prefab = new WeaponPrefab( stats, prefix, rig, world, clips );
@@ -424,7 +455,7 @@ public sealed partial class GameMount : BaseGameMount
 
 	/// <summary>Creatures and what they need: weapons, projectiles, explosions, impacts, lights, sounds.</summary>
 	static readonly HashSet<string> CreatureTypes = ["CREA"];
-	static readonly HashSet<string> FormTypes = ["CREA", "WEAP", "PROJ", "LIGH", "EXPL", "SOUN", "IPDS", "IPCT", "ASPC",
+	static readonly HashSet<string> FormTypes = ["CREA", "WEAP", "PROJ", "LIGH", "EXPL", "SOUN", "IPDS", "IPCT", "ASPC", "STAT", "TXST",
 		// Landscape textures, and the climate, weather and water the worlds name
 		"LTEX", "TXST", "CLMT", "WTHR", "WATR"];
 

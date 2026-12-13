@@ -53,6 +53,12 @@ public sealed class PlayerWeapon
 	public char ReloadVariant { get; set; } = 'a';
 
 	public float SightFov { get; set; } = 55f;
+
+	/// <summary>
+	/// The sharper textures the first-person model swaps in, by shape: "shape|diffuse|normal" (the first-person
+	/// static's MODS list). The model on the ground keeps its small ones.
+	/// </summary>
+	public List<string> FirstPersonTextures { get; set; } = [];
 	public uint FireSound2D { get; set; }
 	public uint DryFireSound { get; set; }
 	public uint IdleSound { get; set; }
@@ -257,10 +263,11 @@ public sealed class CreatureAttack : BaseCombatWeapon
 		if ( Target( npc ) is { } target && target.IsValid() )
 		{
 			var toward = target.GetBounds().Center - from;
-			if ( toward.WithZ( 0 ).Normal.Dot( forward ) > 0.3f ) forward = toward.Normal;
+			if ( toward.WithZ( 0 ).Normal.Dot( forward ) > 0f ) forward = toward.Normal;
 		}
 
-		var tr = Scene.Trace.Ray( new Ray( from, forward ), Reach + 24f )
+		// The blow reaches a little past the creature's own reach: it closes in to around there, not nose to nose
+		var tr = Scene.Trace.Ray( new Ray( from, forward ), Reach + 64f )
 			.IgnoreGameObjectHierarchy( npc.GameObject )
 			.WithoutTags( "trigger", "playerclip" )
 			.Radius( 10f )

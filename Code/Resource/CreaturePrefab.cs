@@ -232,7 +232,7 @@ internal sealed class CreaturePrefab( string modelPath, string skeleton, float s
 		weapon.PrimaryDelay = 0.1f;
 		weapon.Npc = new()
 		{
-			MaxRange = MathF.Max( range, weapon.Reach + 16f ), BurstMin = Math.Max( 1, burst / 2 ), BurstMax = burst,
+			MaxRange = MathF.Max( range, weapon.Reach + 40f ), BurstMin = Math.Max( 1, burst / 2 ), BurstMax = burst,
 			RestMin = 0.3f, RestMax = 0.9f, CanBePickedUp = false,
 		};
 		creature.Weapon = weapon;

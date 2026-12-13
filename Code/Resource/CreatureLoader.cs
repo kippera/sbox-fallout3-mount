@@ -121,6 +121,8 @@ internal sealed class CreatureLoader( string skeleton, string[] parts, float siz
 
 			var below = fromBone.Then( o.Local );
 			if ( Nif.IsNode( type ) && o.Name is not null && byName.ContainsKey( o.Name ) ) { bone = o.Name; below = Nif.Placement.Identity; }
+			// A part that isn't under a bone of its own names the one it hangs from ("Prn": a dog's eyes on its head)
+			else if ( depth == 0 && part.StringExtra( o, "Prn" ) is { } prn && byName.ContainsKey( prn ) ) { bone = prn; below = o.Local; }
 
 			foreach ( int child in o.Children ) Visit( child, placement, o.Name ?? parentName, below, bone, depth + 1 );
 			if ( Nif.IsShape( type ) ) shapes.Add( (block, o, data, skin, placement, bone ?? parentName, bone is not null ? below : placement) );

@@ -269,13 +269,28 @@ public sealed class CreatureNpc : BaseCombatNpc
 		// where its bone was. The living model and the corpse come from the same skeleton, so bone indices match.
 		var pose = Renderer.GetBoneTransforms( true );
 		Renderer.Model = corpse;
+
+		// The engine carries a ragdoll component from spawn, made while the creature had no physics: point it (and
+		// any other) at the corpse, or it has no bodies to make and the creature just freezes where it died
+		foreach ( var carried in Renderer.GetComponents<ModelPhysics>( true ) ) carried.Model = corpse;
 		var result = base.CreateRagdoll();
 
-		// The engine's own ragdoll is the one switched on; a living creature has no physics to knock down with
 		var physics = Renderer.GetComponents<ModelPhysics>( true ).FirstOrDefault( p => p.Enabled && p.Bodies.Count > 0 );
-		if ( physics.IsValid() )
-			foreach ( var b in physics.Bodies )
-				if ( b.Component.IsValid() && b.Bone >= 0 && b.Bone < pose.Length ) b.Component.WorldTransform = pose[b.Bone];
+		if ( !physics.IsValid() )
+		{
+			// The engine didn't make one: make it here, and take the living hull out of its way
+			foreach ( var collider in GetComponents<Collider>() ) collider.Enabled = false;
+			if ( GetComponent<Rigidbody>() is { } body ) body.Enabled = false;
+			if ( GetComponent<NavMeshAgent>() is { } agent ) agent.Enabled = false;
+			physics = Renderer.AddComponent<ModelPhysics>( false );
+			physics.Model = corpse;
+			physics.Renderer = Renderer;
+			physics.Enabled = true;
+			result = GameObject;
+		}
+
+		foreach ( var b in physics.Bodies )
+			if ( b.Component.IsValid() && b.Bone >= 0 && b.Bone < pose.Length ) b.Component.WorldTransform = pose[b.Bone];
 
 		return result;
 	}

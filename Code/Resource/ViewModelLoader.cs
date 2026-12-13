@@ -12,7 +12,8 @@ namespace Fallout;
 /// so they stay on the gun; the elbows are solved for the Sandbox arms' own lengths; fingers keep their own lengths
 /// and take the game's finger rotations.
 /// </summary>
-internal sealed class ViewModelLoader( string gunModel, IReadOnlyList<(string Clip, string File, bool Loop)> clips ) : ResourceLoader<GameMount>
+internal sealed class ViewModelLoader( string gunModel, IReadOnlyList<(string Clip, string File, bool Loop)> clips,
+	IReadOnlyList<string> textureSwaps = null ) : ResourceLoader<GameMount>
 {
 	public const string ArmsModel = "weapons/shared/first_person/v_first_person_arms_human.vmdl";
 
@@ -326,6 +327,9 @@ internal sealed class ViewModelLoader( string gunModel, IReadOnlyList<(string Cl
 			var geometry = gun.ReadGeometry( dataBlock );
 			if ( geometry is null || geometry.Triangles.Count == 0 ) continue;
 			var surface = gun.ReadSurface( o.Properties );
+			// The first-person model's sharper textures, by shape name
+			if ( o.Name is not null && Swap( o.Name ) is { } swap )
+				surface = surface with { Diffuse = swap.Diffuse, Normal = string.IsNullOrEmpty( swap.Normal ) ? surface.Normal : swap.Normal };
 			var bone = bones[boneIndex].Bind;
 
 			int count = geometry.Vertices.Length;
@@ -365,6 +369,16 @@ internal sealed class ViewModelLoader( string gunModel, IReadOnlyList<(string Cl
 			mesh.Bounds = bounds;
 			builder.AddMesh( mesh );
 		}
+	}
+
+	(string Diffuse, string Normal)? Swap( string shape )
+	{
+		foreach ( var entry in textureSwaps ?? [] )
+		{
+			var parts = entry.Split( '|' );
+			if ( parts.Length == 3 && string.Equals( parts[0], shape, StringComparison.OrdinalIgnoreCase ) ) return (parts[1], parts[2]);
+		}
+		return null;
 	}
 
 	Sequence Read( string file )

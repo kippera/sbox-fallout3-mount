@@ -113,6 +113,9 @@ sealed class Nif
 		public int[] Properties;
 		public int[] Children = [];
 
+		/// <summary>The object's extra data blocks (string notes like "Prn", the bone a part hangs from).</summary>
+		public int[] Extra = [];
+
 		/// <summary>The Havok collision object attached to this node, or -1.</summary>
 		public int Collision = -1;
 
@@ -123,7 +126,10 @@ sealed class Nif
 	AvObject ReadAvObject( ref Reader r )
 	{
 		var o = new AvObject { Name = String( r.Int() ) };
-		r.Skip( (int)r.UInt() * 4 ); // extra data
+		int extras = (int)r.UInt();
+		if ( extras < 0 || extras > 4096 ) throw new InvalidDataException( "Implausible extra data count" );
+		o.Extra = new int[extras];
+		for ( int i = 0; i < extras; i++ ) o.Extra[i] = r.Int();
 		r.Int(); // controller
 		o.Flags = WideFlags ? r.UInt() : (uint)r.UShort();
 
@@ -173,6 +179,18 @@ sealed class Nif
 		}
 		try { Visit( 0, Placement.Identity, 0 ); } catch ( Exception ) { }
 		return found;
+	}
+
+	/// <summary>The value of one of an object's string notes (NiStringExtraData: name, then value), or null.</summary>
+	public string StringExtra( AvObject o, string name )
+	{
+		foreach ( int block in o.Extra )
+		{
+			if ( TypeOf( block ) != "NiStringExtraData" ) continue;
+			var r = Open( block );
+			if ( string.Equals( String( r.Int() ), name, StringComparison.OrdinalIgnoreCase ) ) return String( r.Int() );
+		}
+		return null;
 	}
 
 	public static bool IsShape( string type ) => type is "NiTriShape" or "NiTriStrips" or "BSSegmentedTriShape";
