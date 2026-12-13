@@ -341,8 +341,8 @@ sealed class Nif
 
 	/// <summary>
 	/// The triangles of a skinned shape that only show once a limb is shot off: the stumps on the body and the cut
-	/// ends of severed pieces. BSDismemberSkinInstance tags each skin partition with a body part, and parts
-	/// numbered 100 and up are these caps. Returned as sorted index triples so winding doesn't matter.
+	/// ends of severed pieces. BSDismemberSkinInstance tags each skin partition with a body part: 100-199 are caps on
+	/// severed pieces and 200-299 caps on the body. Parts from 1000 up are ordinary body sections and stay. Returned as sorted index triples so winding doesn't matter.
 	/// </summary>
 	public HashSet<(int, int, int)> DismemberCaps( int skinBlock )
 	{
@@ -358,7 +358,8 @@ sealed class Nif
 		if ( count < 0 || count > 1024 ) return caps;
 		var parts = new int[count];
 		for ( int i = 0; i < count; i++ ) { r.UShort(); parts[i] = r.UShort(); }
-		if ( !parts.Any( p => p >= 100 ) || TypeOf( partitionBlock ) != "NiSkinPartition" ) return caps;
+		static bool IsCap( int part ) => part is >= 100 and < 1000;
+		if ( !parts.Any( IsCap ) || TypeOf( partitionBlock ) != "NiSkinPartition" ) return caps;
 
 		var d = Open( partitionBlock );
 		int partitions = (int)d.UInt();
@@ -395,7 +396,7 @@ sealed class Nif
 
 			if ( d.Byte() != 0 ) d.Skip( vertices * weightsPerVertex );
 
-			if ( parts[p] < 100 ) continue;
+			if ( !IsCap( parts[p] ) ) continue;
 			foreach ( var (a, b, c) in found )
 			{
 				if ( a >= vertices || b >= vertices || c >= vertices ) continue;
