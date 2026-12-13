@@ -29,7 +29,7 @@ internal sealed class TreeLoader( TreeInfo info, int seed ) : ResourceLoader<Gam
 	protected override object Load()
 	{
 		var shape = TreeShapes.For( Host, info );
-		var tree = TreeGenerator.Grow( shape, seed );
+		var tree = Grow( shape );
 		var builder = Model.Builder.WithName( Path );
 
 		if ( tree.BarkIndices.Count > 0 )
@@ -62,6 +62,31 @@ internal sealed class TreeLoader( TreeInfo info, int seed ) : ResourceLoader<Gam
 		return builder.Create();
 	}
 
+	/// <summary>
+	/// Grows the tree from the game's own SpeedTree description, to the height its record's bounds give; a generic
+	/// shape for its kind of tree if the description can't be read.
+	/// </summary>
+	GrownTree Grow( TreeShape shape )
+	{
+		var file = TreeShapes.SptFile( info );
+		if ( file is not null && Host.Exists( file ) )
+		{
+			try
+			{
+				var spt = Spt.Read( Host.Read( file ) );
+				if ( TreeShapes.BarkFromSpt( Host, spt ) is { } bark ) { shape.Bark = bark; shape.BarkNormal = TreeShapes.NormalOf( Host, bark ); }
+				float height = info.BoundsHeight > 0 ? info.BoundsHeight : shape.Height;
+				var grown = TreeGenerator.Grow( spt, seed, height, shape.Leaves is not null );
+				if ( grown.BarkIndices.Count > 0 ) return grown;
+			}
+			catch ( Exception e )
+			{
+				Log.Warning( e, $"Couldn't grow {file}; using a generic {info.EditorId}" );
+			}
+		}
+		return TreeGenerator.Grow( shape, seed );
+	}
+
 	static Mesh Mesh( Material material, List<Vector3> positions, List<Vector3> normals, List<Vector2> uvs, List<int> indices )
 	{
 		int count = positions.Count;
@@ -87,7 +112,7 @@ internal sealed class TreeLoader( TreeInfo info, int seed ) : ResourceLoader<Gam
 }
 
 /// <summary>What the TREE record says about a species: its SpeedTree file, leaf texture, seeds and billboard size.</summary>
-internal sealed record TreeInfo( string EditorId, string Spt, string LeafTexture, int[] Seeds, float Width, float Height );
+internal sealed record TreeInfo( string EditorId, string Spt, string LeafTexture, int[] Seeds, float Width, float Height, float BoundsHeight = 0f );
 
 /// <summary>
 /// The shape each species grows to. Until the SpeedTree description's own parameters are read, a shape per kind of
@@ -117,6 +142,25 @@ internal static class TreeShapes
 		shape.LeafSize = shape.Levels[0].Length * (shape.Stems > 1 ? 0.22f : 0.16f);
 		return shape;
 	}
+
+	/// <summary>The SpeedTree file a TREE record names, as it sits in the archive ("trees\\whiteoak01.spt").</summary>
+	public static string SptFile( TreeInfo info )
+	{
+		if ( string.IsNullOrWhiteSpace( info.Spt ) ) return null;
+		var name = info.Spt.Replace( '/', '\\' ).TrimStart( '\\' );
+		return name.StartsWith( "trees\\", StringComparison.OrdinalIgnoreCase ) ? name.ToLowerInvariant() : $"trees\\{name}".ToLowerInvariant();
+	}
+
+	/// <summary>The bark the description was made with ("C:\\...\\WhiteOakBark01.tga"), as the game's texture of that name.</summary>
+	public static string BarkFromSpt( GameMount host, Spt spt )
+	{
+		if ( string.IsNullOrWhiteSpace( spt.Bark ) ) return null;
+		var bark = spt.Bark.Replace( '/', '\\' );
+		var name = System.IO.Path.GetFileNameWithoutExtension( bark[(bark.LastIndexOf( '\\' ) + 1)..] ).ToLowerInvariant();
+		return Texture( host, $"textures\\trees\\branches\\{name}.dds" );
+	}
+
+	public static string NormalOf( GameMount host, string texture ) => Texture( host, texture.Replace( ".dds", "_n.dds" ) );
 
 	/// <summary>The bark texture a species' files are named after.</summary>
 	static string BarkName( string spt ) => spt switch

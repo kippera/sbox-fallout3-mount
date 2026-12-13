@@ -171,6 +171,39 @@ internal static class TreeGenerator
 		return path;
 	}
 
+	/// <summary>A tapered tube along a path, its bark repeating <paramref name="around"/> times round and <paramref name="along"/> times along it.</summary>
+	static void Tube( GrownTree tree, List<Node> path, int sides, float around, float along, float length )
+	{
+		sides = Math.Max( 3, sides );
+		int first = tree.BarkPositions.Count;
+		float travelled = 0f;
+		for ( int i = 0; i < path.Count; i++ )
+		{
+			if ( i > 0 ) travelled += path[i].Position.Distance( path[i - 1].Position );
+			var node = path[i];
+			var (side, up) = Frame( node.Direction );
+			for ( int k = 0; k <= sides; k++ )
+			{
+				float a = MathF.PI * 2f * k / sides;
+				var outward = side * MathF.Cos( a ) + up * MathF.Sin( a );
+				tree.BarkPositions.Add( node.Position + outward * node.Radius );
+				tree.BarkNormals.Add( outward );
+				tree.BarkUvs.Add( new Vector2( (float)k / sides * MathF.Max( around, 1f ), travelled / MathF.Max( length, 0.001f ) * MathF.Max( along, 0.1f ) ) );
+			}
+		}
+
+		int ring = sides + 1;
+		for ( int i = 0; i + 1 < path.Count; i++ )
+		{
+			for ( int k = 0; k < sides; k++ )
+			{
+				int a = first + i * ring + k, b = a + 1, c = a + ring, d = c + 1;
+				tree.BarkIndices.Add( a ); tree.BarkIndices.Add( c ); tree.BarkIndices.Add( b );
+				tree.BarkIndices.Add( b ); tree.BarkIndices.Add( c ); tree.BarkIndices.Add( d );
+			}
+		}
+	}
+
 	/// <summary>A tapered tube along a path: rings of vertices joined into quads, bark wrapping once round.</summary>
 	static void Tube( GrownTree tree, List<Node> path, int sides, float length )
 	{
@@ -245,6 +278,198 @@ internal static class TreeGenerator
 
 		tree.LeafIndices.Add( first ); tree.LeafIndices.Add( first + 1 ); tree.LeafIndices.Add( first + 2 );
 		tree.LeafIndices.Add( first ); tree.LeafIndices.Add( first + 2 ); tree.LeafIndices.Add( first + 3 );
+	}
+
+	/// <summary>Leaves above this many are thinned out evenly: a tree is one of hundreds in view.</summary>
+	const int MaxLeaves = 2200;
+
+	/// <summary>
+	/// Grows a tree from the game's own SpeedTree description: its levels' curves give each branch's length, radius,
+	/// start angle, droop and wander from where it grows on its parent; children grow in the level's range at its
+	/// frequency; the last level is the leaves, cards of the description's sizes cut from the composite leaf texture.
+	/// Stands <paramref name="height"/> game units tall. Leaves are drawn from their own random sequence, so thinning
+	/// them never changes the branches.
+	/// </summary>
+	public static GrownTree Grow( Fallout.Formats.Spt spt, int seed, float height, bool hasLeafTexture )
+	{
+		var tree = new GrownTree();
+		if ( spt.Levels.Count < 2 ) return tree;
+
+		// First count the leaves, then grow again keeping as many as the budget allows
+		var counting = new SptGrowth( spt, seed, 1f, hasLeafTexture, new GrownTree() );
+		counting.Run();
+		float keep = counting.Tree.LeafPositions.Count / 4 > MaxLeaves ? (float)MaxLeaves / (counting.Tree.LeafPositions.Count / 4) : 1f;
+
+		var growth = new SptGrowth( spt, seed, keep, hasLeafTexture, tree );
+		growth.Run();
+		FitTo( tree, height );
+		return tree;
+	}
+
+	sealed class SptGrowth( Fallout.Formats.Spt spt, int seed, float keepLeaves, bool leaves, GrownTree tree )
+	{
+		readonly Random wood = new( seed );
+		readonly Random leafRandom = new( seed ^ 0x5eed );
+		public GrownTree Tree => tree;
+		int LeafLevel => spt.Levels.Count - 1;
+		float Size => MathF.Max( spt.Size, 1f );
+
+		public void Run()
+		{
+			var trunk = spt.Levels[0];
+			float length = MathF.Max( trunk.Length.At( 0f, wood ), 0.001f ) * Size;
+			float radius = MathF.Max( trunk.Radius.At( 0f ), 0.0005f ) * Size;
+			var path = Branch( 0, Vector3.Zero, Vector3.Up, length, radius );
+
+			// Collision: the trunk, unless it's only a stub that stems grow out of (elms, bushes)
+			if ( path.Count > 1 && tree.TrunkRadius <= 0f )
+			{
+				tree.TrunkBase = path[0].Position;
+				tree.TrunkTop = path[^1].Position;
+				tree.TrunkRadius = radius;
+			}
+		}
+
+		List<Node> Branch( int level, Vector3 origin, Vector3 direction, float length, float radius )
+		{
+			var settings = spt.Levels[level];
+			int segments = Math.Max( 1, settings.Segments );
+			float step = length / segments;
+
+			// Gravity is how far a branch droops along its length (0 none); trunks stand straight
+			float bend = level == 0 ? 0f : settings.Gravity.At( 0f ) * 60f;
+			float wander = settings.Disturbance.Variance;
+
+			var path = new List<Node>( segments + 1 );
+			var position = origin;
+			var heading = direction.Normal;
+			for ( int i = 0; i <= segments; i++ )
+			{
+				float t = (float)i / segments;
+				float r = radius * MathF.Max( settings.RadiusProfile.Shape( t ), 0.08f );
+				path.Add( new Node( position, heading, r ) );
+				heading = Bend( heading, bend / segments * MathF.Max( settings.GravityProfile.Shape( t ), 0.2f ) );
+				heading = Wander( heading, wood, wander * settings.Disturbance.Shape( t ) / segments );
+				position += heading * step;
+			}
+
+			Tube( tree, path, settings.Sides, settings.TileAround, settings.TileAlong, length );
+
+			// A stub trunk: its first stem stands in for it as the collision
+			if ( level == 1 && tree.TrunkRadius <= 0f && spt.Levels[0].Length.At( 0f ) * Size < length * 0.25f )
+			{
+				tree.TrunkBase = path[0].Position;
+				tree.TrunkTop = path[^1].Position;
+				tree.TrunkRadius = radius;
+			}
+
+			int next = level + 1;
+			if ( next >= spt.Levels.Count ) return path;
+
+			// How many grow on this branch: the level's frequency per unit of its length, as a share of the tree's size
+			float expected = settings.ChildFrequency * (length / Size);
+			int count = (int)expected + (wood.NextDouble() < expected - (int)expected ? 1 : 0);
+			if ( count <= 0 ) return path;
+
+			if ( next == LeafLevel )
+			{
+				if ( leaves ) Leaves( path, settings, count );
+				return path;
+			}
+
+			var child = spt.Levels[next];
+			float turn = (float)wood.NextDouble() * 360f;
+			for ( int c = 0; c < count; c++ )
+			{
+				float t = settings.ChildFirst + (settings.ChildLast - settings.ChildFirst) * ((c + (float)wood.NextDouble()) / count);
+				t = Math.Clamp( t, 0f, 1f );
+				var at = Sample( path, t );
+				turn += GoldenAngle + (float)(wood.NextDouble() * 30 - 15);
+
+				float childLength = child.Length.At( t, wood ) * Size;
+				float childRadius = MathF.Min( MathF.Max( child.Radius.At( t ), 0.0002f ) * Size, at.Radius * 0.9f );
+				float angle = child.StartAngle.At( t, wood );
+				if ( childLength < Size * 0.002f ) continue;
+				Branch( next, at.Position, Tilt( at.Direction, turn, angle ), childLength, MathF.Max( childRadius, 0.05f ) );
+			}
+			return path;
+		}
+
+		/// <summary>Leaf cards along a twig: each a card from one of the leaf maps, hung by its pivot, facing any way.</summary>
+		void Leaves( List<Node> path, Fallout.Formats.SptLevel twig, int count )
+		{
+			if ( spt.LeafMaps.Count == 0 ) return;
+			for ( int n = 0; n < count; n++ )
+			{
+				// The sequence is the same however many are kept, so the leaves that stay are always the same ones
+				double roll = leafRandom.NextDouble();
+				float t = twig.ChildFirst + (twig.ChildLast - twig.ChildFirst) * (float)leafRandom.NextDouble();
+				int map = leafRandom.Next( spt.LeafMaps.Count );
+				float spin = (float)leafRandom.NextDouble() * MathF.PI * 2f;
+				float tilt = (float)leafRandom.NextDouble() * 360f;
+				if ( roll > keepLeaves ) continue;
+
+				var at = Sample( path, Math.Clamp( t, 0f, 1f ) );
+				var leaf = spt.LeafMaps[map];
+				var size = new Vector2( MathF.Max( leaf.Size.x, 0.01f ), MathF.Max( leaf.Size.y, 0.01f ) ) * Size;
+				var facing = Tilt( Vector3.Up, tilt, 90f );
+				var (side, up) = Frame( facing );
+				var across = side * MathF.Cos( spin ) + up * MathF.Sin( spin );
+				var along = Vector3.Cross( facing, across ).Normal;
+				var cell = map < spt.LeafCells.Count ? spt.LeafCells[map] : null;
+				Card( tree, at.Position, across, along, size, leaf.Pivot, cell );
+			}
+		}
+	}
+
+	/// <summary>
+	/// One leaf card hung from <paramref name="pivot"/> (a point on the card, 0..1 from its lower left) at a point,
+	/// textured with its cell of the composite leaf texture (corners in the order the description lists them:
+	/// upper u and v, lower u upper v, lower both, upper u lower v).
+	/// </summary>
+	static void Card( GrownTree tree, Vector3 at, Vector3 across, Vector3 along, Vector2 size, Vector2 pivot, Vector2[] cell )
+	{
+		int first = tree.LeafPositions.Count;
+		var origin = at - across * size.x * pivot.x - along * size.y * pivot.y;
+		var normal = Vector3.Cross( across, along ).Normal;
+		var outward = (at.WithZ( 0 ).Normal + Vector3.Up * 0.5f).Normal;
+		if ( normal.Dot( outward ) < 0 ) normal = -normal;
+
+		// Corners: lower right, lower left, upper left, upper right; v runs down the texture
+		tree.LeafPositions.Add( origin + across * size.x );
+		tree.LeafPositions.Add( origin );
+		tree.LeafPositions.Add( origin + along * size.y );
+		tree.LeafPositions.Add( origin + across * size.x + along * size.y );
+		for ( int i = 0; i < 4; i++ ) tree.LeafNormals.Add( normal );
+		if ( cell is { Length: 4 } )
+		{
+			foreach ( var corner in cell ) tree.LeafUvs.Add( corner );
+		}
+		else
+		{
+			tree.LeafUvs.Add( new Vector2( 1, 1 ) );
+			tree.LeafUvs.Add( new Vector2( 0, 1 ) );
+			tree.LeafUvs.Add( new Vector2( 0, 0 ) );
+			tree.LeafUvs.Add( new Vector2( 1, 0 ) );
+		}
+
+		tree.LeafIndices.Add( first ); tree.LeafIndices.Add( first + 2 ); tree.LeafIndices.Add( first + 1 );
+		tree.LeafIndices.Add( first ); tree.LeafIndices.Add( first + 3 ); tree.LeafIndices.Add( first + 2 );
+	}
+
+	/// <summary>Scales a grown tree to stand <paramref name="height"/> game units tall.</summary>
+	static void FitTo( GrownTree tree, float height )
+	{
+		float top = 0.001f;
+		foreach ( var p in tree.BarkPositions ) top = MathF.Max( top, p.z );
+		foreach ( var p in tree.LeafPositions ) top = MathF.Max( top, p.z );
+		float scale = height / top;
+		if ( !float.IsFinite( scale ) || scale <= 0f ) return;
+		for ( int i = 0; i < tree.BarkPositions.Count; i++ ) tree.BarkPositions[i] *= scale;
+		for ( int i = 0; i < tree.LeafPositions.Count; i++ ) tree.LeafPositions[i] *= scale;
+		tree.TrunkBase *= scale;
+		tree.TrunkTop *= scale;
+		tree.TrunkRadius *= scale;
 	}
 
 	/// <summary>Scales the grown tree so it stands as tall as the game's billboard for it.</summary>

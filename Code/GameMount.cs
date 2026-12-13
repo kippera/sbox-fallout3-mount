@@ -647,8 +647,12 @@ public sealed partial class GameMount : BaseGameMount
 			? Enumerable.Range( 0, snam.Length / 4 ).Select( i => BitConverter.ToInt32( snam, i * 4 ) ).ToArray()
 			: [0];
 		var size = record.Field( "BNAM" );
+		// OBND: the object's bounds (6 x int16: min x y z, max x y z); its top is how tall the game's tree stands
+		var bounds = record.Field( "OBND" );
+		float tall = bounds is { Length: >= 12 } ? BitConverter.ToInt16( bounds, 10 ) : 0f;
 		return new TreeInfo( record.String( "EDID" ) ?? $"{record.FormId:x8}", record.String( "MODL" ), record.String( "ICON" ), seeds,
-			size is { Length: >= 8 } ? BitConverter.ToSingle( size, 0 ) : 768f, size is { Length: >= 8 } ? BitConverter.ToSingle( size, 4 ) : 768f );
+			size is { Length: >= 8 } ? BitConverter.ToSingle( size, 0 ) : 768f, size is { Length: >= 8 } ? BitConverter.ToSingle( size, 4 ) : 768f,
+			tall );
 	}
 
 	/// <summary>Every tree species as a model, grown from its first seed; its other seeds are variants below it.</summary>
