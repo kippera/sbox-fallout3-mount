@@ -51,6 +51,7 @@ internal sealed class CellScene( CellEntry cell ) : SceneLoader<GameMount>
 
 			if ( string.IsNullOrWhiteSpace( form.Model ) || form.Model.Contains( "marker", StringComparison.OrdinalIgnoreCase ) ) continue;
 
+			if ( form.Type == "PWAT" && Placement.PlaceWater( Host, item, form, null ) ) continue;
 			if ( form.Type == "DOOR" && Placement.PlaceDoor( Host, item, form, null ) is { } doorBounds )
 			{
 				bounds = bounds is { } knownDoor ? knownDoor.AddBBox( doorBounds ) : doorBounds;

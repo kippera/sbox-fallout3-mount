@@ -325,6 +325,7 @@ public sealed class WorldStreamer : Component
 		if ( Placement.ReadLight( host, item, form ) is { } light ) Placement.PlaceLight( light, false, slot.Root );
 
 		if ( string.IsNullOrWhiteSpace( form.Model ) || form.Model.Contains( "marker", StringComparison.OrdinalIgnoreCase ) ) return;
+		if ( form.Type == "PWAT" && Placement.PlaceWater( host, item, form, slot.Root ) ) return;
 
 		// Trees are grown from their SpeedTree description; everything else is a mounted NIF
 		var path = form.Type == "TREE" ? host.TreeModelPath( form, item.Id )

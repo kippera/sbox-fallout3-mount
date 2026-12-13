@@ -84,6 +84,33 @@ internal static class Placement
 	/// A door you can use: animated in place if its model carries its own Open animation, and a load door taking
 	/// you to the cell on its other side. Returns its bounds, or null if it couldn't be placed.
 	/// </summary>
+	/// <summary>
+	/// Placed water (a pool, a puddle, a sludge pit): the game draws its mesh with the water shader of its water type,
+	/// so it is placed as the engine's water over the mesh's footprint, its top at the mesh's top, turned and scaled
+	/// as the object is, coloured by its water type. Returns false if it couldn't be placed.
+	/// </summary>
+	public static bool PlaceWater( GameMount host, Placed item, GameMount.BaseForm form, GameObject parent )
+	{
+		if ( form.Water == 0 || host.StaticModelPath( form.Model ) is not { } path || Model.Load( path ) is not { IsError: false } model ) return false;
+		var box = model.Bounds;
+		if ( box.Size.x < 1f || box.Size.y < 1f ) return false;
+
+		var go = Create( System.IO.Path.GetFileNameWithoutExtension( form.Model ), parent );
+		go.Enabled = false;
+		Place( go, item );
+		// The water's surface sits at its object's origin: move it to the middle of the mesh's top
+		go.WorldPosition = go.WorldTransform.PointToWorld( new Vector3( box.Center.x, box.Center.y, box.Maxs.z ) );
+
+		var water = go.AddComponent<WaterBody>();
+		water.Size = new Vector2( box.Size.x, box.Size.y ) * item.Scale;
+		water.Depth = MathF.Max( box.Size.z * item.Scale, 32f );
+		water.Waves = false;
+		water.Reflections = WaterBody.ReflectionType.ScreenSpace;
+		if ( WorldWater.MaterialFor( form.Water ) is { } material ) water.Material = material;
+		go.Enabled = true;
+		return true;
+	}
+
 	public static BBox? PlaceDoor( GameMount host, Placed item, GameMount.BaseForm form, GameObject parent )
 	{
 		var animatedPath = item.LoadDoor ? null : host.DoorModelPath( form.Model );

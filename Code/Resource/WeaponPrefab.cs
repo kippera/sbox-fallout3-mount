@@ -27,9 +27,9 @@ internal sealed class WeaponPrefab( WeaponStats stats, string prefix, string rig
 			var weapon = go.AddComponent<FalloutGun>();
 			weapon.Gun = new CreatureGun
 			{
-				Name = stats.Name, Damage = stats.Damage, Rate = stats.Rate, Clip = stats.Clip, MinRange = stats.MinRange,
+				Name = stats.Name, Damage = stats.Damage * PlayerDamage, Rate = stats.Rate, Clip = stats.Clip, MinRange = stats.MinRange,
 				MaxRange = stats.MaxRange, Spread = stats.Spread, Speed = stats.Speed, Color = stats.Color,
-				SplashRadius = stats.SplashRadius, SplashDamage = stats.SplashDamage, Automatic = stats.Automatic,
+				SplashRadius = stats.SplashRadius, SplashDamage = stats.SplashDamage * PlayerDamage, Automatic = stats.Automatic,
 				ReloadTime = stats.ReloadTime, Gravity = stats.Gravity, Effects = stats.Effects,
 			};
 			weapon.Player = player;
@@ -63,6 +63,13 @@ internal sealed class WeaponPrefab( WeaponStats stats, string prefix, string rig
 
 		return builder.Create();
 	}
+
+	/// <summary>
+	/// The share of a gun's listed damage the player deals. The game never deals the listed figure: it scales it by
+	/// the player's weapon skill (about half at low skill) and the gun's condition, which for a mid-game character
+	/// with a weathered gun comes to about this. Creatures' health is the game's own, so this keeps fights as long.
+	/// </summary>
+	const float PlayerDamage = 0.6f;
 
 	/// <summary>How a character holds each kind of gun in third person.</summary>
 	static string HoldFor( string prefix ) => prefix switch

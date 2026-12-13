@@ -38,7 +38,7 @@ public sealed partial class GameMount : BaseGameMount
 
 	/// <summary>A record something can be placed from: its type, its model, and for lights the light settings and fade (brightness).</summary>
 	internal readonly record struct BaseForm( string Type, string Model, byte[] Light, float Fade = 1f, uint Sound = 0,
-		uint OpenSound = 0, uint CloseSound = 0, string Name = null, TreeInfo Tree = null );
+		uint OpenSound = 0, uint CloseSound = 0, string Name = null, TreeInfo Tree = null, uint Water = 0 );
 
 	readonly Dictionary<uint, BaseForm> bases = new();
 	readonly Dictionary<uint, CellEntry> cells = new();
@@ -515,7 +515,9 @@ public sealed partial class GameMount : BaseGameMount
 						OpenSound: record.Type == "DOOR" && record.Field( "SNAM" ) is { Length: >= 4 } open ? master.Global( BitConverter.ToUInt32( open, 0 ) ) : 0,
 						CloseSound: record.Type == "DOOR" && record.Field( "ANAM" ) is { Length: >= 4 } close ? master.Global( BitConverter.ToUInt32( close, 0 ) ) : 0,
 						Name: record.String( "FULL" ),
-						Tree: record.Type == "TREE" ? ReadTree( record ) : null );
+						Tree: record.Type == "TREE" ? ReadTree( record ) : null,
+						// Placed water (PWAT): DNAM holds its flags, then the water type (WATR) it is made of
+						Water: record.Type == "PWAT" && record.Field( "DNAM" ) is { Length: >= 8 } water ? master.Global( BitConverter.ToUInt32( water, 4 ) ) : 0 );
 
 				// A later master (a DLC) edits a cell an earlier one made: fold its changes into the one entry
 				foreach ( var cell in master.IndexInteriors() )

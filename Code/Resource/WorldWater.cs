@@ -64,7 +64,7 @@ internal static class WorldWater
 	/// The engine's green water, tinted with the WATR's shallow colour (DNAM 40..42) for the surface, its deep colour
 	/// (44..46) for what's seen through and under it, and its opacity (ANAM). Null keeps the engine's default water.
 	/// </summary>
-	static Material MaterialFor( uint id )
+	internal static Material MaterialFor( uint id )
 	{
 		if ( id == 0 ) return null;
 		lock ( materials )

@@ -252,6 +252,7 @@ internal sealed class CreatureLoader( string skeleton, string[] parts, float siz
 						}
 						if ( rotation is { } q ) rest[b] = rest[b].WithRotation( new Rotation( q.X, q.Y, q.Z, q.W ) );
 					}
+					if ( GroundedRoot( idle, bones ) is { } root ) rest[root.Index] = root.Transform;
 				}
 			}
 			catch ( Exception e )
@@ -281,13 +282,14 @@ internal sealed class CreatureLoader( string skeleton, string[] parts, float siz
 			var tracks = new Track[bones.Count];
 			for ( int b = 0; b < bones.Count; b++ ) sequence.Tracks.TryGetValue( bones[b].Name, out tracks[b] );
 
+			var grounded = GroundedRoot( sequence, bones );
 			var clip = builder.AddAnimation( name, FrameRate ).WithLooping( sequence.Cycle == 0 );
 			for ( int f = 0; f < frames; f++ )
 			{
 				float time = sequence.Start + length * f / (frames - 1);
 				for ( int b = 0; b < bones.Count; b++ )
 				{
-					frame[b] = rest[b];
+					frame[b] = grounded is { } g && g.Index == b ? g.Transform : rest[b];
 					if ( tracks[b] is not { } track ) continue;
 
 					var (position, rotation) = track.Sample( time );
@@ -302,6 +304,23 @@ internal sealed class CreatureLoader( string skeleton, string[] parts, float siz
 				clip.AddFrame( frame );
 			}
 		}
+	}
+
+	/// <summary>
+	/// Where the root bone stands while an animation that poses the body through "Bip01 NonAccum" plays without moving
+	/// the root itself: at the ground, unturned. The game's animations carry the body's height and lean on NonAccum
+	/// and leave the root to the movement they accumulate; left at the skeleton's rest (raised, and turned on some
+	/// robots), the root lifted super mutants into the air and tipped the sentry bot onto its side. Null when the
+	/// animation moves the root or leaves NonAccum alone.
+	/// </summary>
+	(int Index, Transform Transform)? GroundedRoot( Sequence sequence, List<Bone> bones )
+	{
+		var rootName = sequence.AccumRoot ?? "Bip01";
+		if ( sequence.Tracks.ContainsKey( rootName ) || !sequence.Tracks.ContainsKey( $"{rootName} NonAccum" ) ) return null;
+		int root = bones.FindIndex( b => string.Equals( b.Name, rootName, StringComparison.OrdinalIgnoreCase ) );
+		if ( root < 0 ) return null;
+		var t = bones[root].Local.Translation;
+		return (root, new Transform( ToEngine( new Vector3( t.x, t.y, 0f ) ), Rotation.Identity ));
 	}
 
 	/// <summary>A bone's placement relative to its parent, in engine units.</summary>
