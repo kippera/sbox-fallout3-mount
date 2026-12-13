@@ -37,10 +37,48 @@ build_mount() {
 	done
 	(cd "$sbox" && sbox_dotnet bin/managed/ShaderCompiler.dll -slang -assets "$project/Assets") 2>&1 \
 		| grep -v -E "NullStaticReferences|Source2Shutdown|ShutdownSource2Logging" || true
+	build_content
 	rm -rf "$out/Assets"
 	(cd "$project" && find Assets -name '*_c' -print0 | while IFS= read -r -d '' file; do
 		mkdir -p "$out/$(dirname "$file")"
 		cp "$file" "$out/$file"
 	done)
 	[ -f "$out/Assets/shaders/fallout.shader_c" ] || { echo "Shader build failed" >&2; exit 1; }
+}
+
+# Compile the template materials (materials/fallout/*.vmat) to .vmat_c. Only a material loaded from a compiled file gets
+# the engine's "translucent" flag; one made with Material.Create never does, and is then drawn as if solid.
+# The shipped content worker has no single-file mode that finds a project's shaders, so drive it the way s&box's own
+# mount build does, through Sandbox.ContentBuild (tools/contentbuild).
+build_content() {
+	command -v csc >/dev/null || { echo "csc (Mono) is needed to build the content compiler" >&2; exit 1; }
+	local lib refs=() name
+	lib="$(echo "$sbox"/bin/dotnet/shared/Microsoft.NETCore.App/*/ | awk '{print $1}')"
+	for name in System.Runtime System.Private.CoreLib System.Collections System.Linq System.Console System.Diagnostics.Process \
+		System.ComponentModel.Primitives System.Threading System.Threading.Tasks System.Runtime.Loader; do
+		refs+=("-r:${lib}${name}.dll")
+	done
+	csc -nologo -nostdlib -noconfig -langversion:9 -target:exe -out:"$runtime/contentbuild.dll" "${refs[@]}" \
+		-r:"$sbox/bin/managed/Sandbox.ContentBuild.dll" "$project/tools/contentbuild/Program.cs" \
+		| grep -v -E "warning CS170[12]" || true
+	[ -f "$runtime/contentbuild.dll" ] || { echo "Content compiler build failed" >&2; exit 1; }
+	echo '{ "runtimeOptions": { "tfm": "net11.0", "framework": { "name": "Microsoft.NETCore.App", "version": "11.0.0" } } }' \
+		> "$runtime/contentbuild.runtimeconfig.json"
+
+	# s&box ships contentworker.dll without a native launcher; the content builder starts this in its place
+	cat > "$runtime/contentworker" <<-EOF
+		#!/usr/bin/env bash
+		cd "$sbox" && DOTNET_ROOT="$runtime" exec "$runtime/dotnet" "$sbox/bin/managed/contentworker.dll" "\$@"
+	EOF
+	chmod +x "$runtime/contentworker"
+
+	(cd "$sbox" && sbox_dotnet "$runtime/contentbuild.dll" "$sbox" "$runtime/contentworker" "$project/Assets" mnt_fallout3) 2>&1 \
+		| grep -v -E "NullStaticReferences|Source2Shutdown|ShutdownSource2Logging|compiled after an assembly cache miss" || true
+
+	local mode file
+	for mode in blend add multiply; do
+		file="$project/Assets/materials/fallout/fallout_$mode.vmat_c"
+		[ -f "$file" ] || { echo "Material build failed: $file is missing" >&2; exit 1; }
+		strings "$file" | grep -qx translucent || { echo "Material build failed: $file is not translucent" >&2; exit 1; }
+	done
 }

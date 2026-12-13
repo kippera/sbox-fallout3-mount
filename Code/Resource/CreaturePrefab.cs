@@ -12,7 +12,7 @@ internal readonly record struct CreatureStats( string Title, int Health, int Dam
 /// are already in inches; <see cref="Speed"/> is zero for beams and bullets, which hit at once.
 /// </summary>
 internal readonly record struct WeaponStats( string Name, int AnimType, float Damage, float Rate, int Clip, float MinRange, float MaxRange,
-	float Spread, float Speed, Color Color, float SplashRadius, float SplashDamage )
+	float Spread, float Speed, Color Color, float SplashRadius, float SplashDamage, bool Automatic = false, float ReloadTime = 0f, float Gravity = 0f )
 {
 	/// <summary>The animation set the game plays for this kind of weapon, by its animation type.</summary>
 	public string Prefix => AnimType switch
@@ -93,9 +93,12 @@ internal sealed class CreaturePrefab( string modelPath, string skeleton, float s
 
 			go.AddComponent<AnimationLayer>();
 
-			// The game's aggro radius is how close something must come before the creature goes for it
+			// The game's aggro radius is how close something must come before the creature goes for it, but a ranged
+			// robot with a small radius still sees as far as it can shoot
 			var senses = go.AddComponent<SensesLayer>();
-			senses.SightRange = stats.AggroRadius > 0 ? Math.Clamp( stats.AggroRadius * GameMount.Scale, 300f, 2500f ) : 1500f;
+			float gunRange = stats.Weapons.Where( w => !w.Melee ).Select( w => w.MaxRange ).DefaultIfEmpty( 0f ).Max();
+			float aggro = stats.AggroRadius > 0 ? Math.Clamp( stats.AggroRadius * GameMount.Scale, 300f, 2500f ) : 1500f;
+			senses.SightRange = MathF.Max( aggro, MathF.Min( gunRange, 3000f ) );
 			senses.FieldOfView = 160;
 			senses.HearingRange = 800;
 
@@ -124,7 +127,7 @@ internal sealed class CreaturePrefab( string modelPath, string skeleton, float s
 			creature.IdleMotion = idle;
 			creature.WalkMotion = walk;
 			creature.RunMotion = run;
-			creature.RecoilMotion = Find( "h2hrecoil" );
+			creature.RecoilMotion = Find( "h2hrecoil" ) ?? Find( "recoil" );
 			creature.RunThreshold = (walkSpeed + runSpeed) * 0.5f;
 
 			AddAttack( go, creature, animations, bounds );
@@ -144,9 +147,10 @@ internal sealed class CreaturePrefab( string modelPath, string skeleton, float s
 		var sequences = new Dictionary<string, Sequence>();
 		Sequence Sequence( string name ) => sequences.TryGetValue( name, out var known ) ? known : sequences[name] = Read( animations[name] );
 
-		// Attacks aimed up or down need aiming the engine doesn't do
+		// Attacks aimed up or down need aiming the engine doesn't do. Matched with the underscores kept, so
+		// "1hmattackright_uppercut" is a swing and "2hmattackleftup_a" is an upward aim.
 		List<string> Attacks( string prefix ) => animations.Keys
-			.Where( n => Bare( n ).StartsWith( $"{prefix}attack" ) && !Bare( n ).Contains( "up" ) && !Bare( n ).Contains( "down" ) )
+			.Where( n => Bare( n ).StartsWith( $"{prefix}attack" ) && !AimedUpOrDown( Unfiled( n ) ) )
 			.Order( StringComparer.OrdinalIgnoreCase ).ToList();
 
 		// Melee: a melee weapon's animations if it has one, else its own claws and teeth
@@ -159,12 +163,17 @@ internal sealed class CreaturePrefab( string modelPath, string skeleton, float s
 			if ( name.Contains( "power" ) ) weapon.Power.Add( weapon.Motions.Count );
 			weapon.Motions.Add( name );
 			weapon.Lengths.Add( length );
-			weapon.HitTimes.Add( sequence.KeyTime( "Hit" ) ?? length * 0.5f );
+			weapon.HitTimes.Add( HitTime( sequence ) ?? length * 0.5f );
 		}
 
 		// Reach from the creature's middle: the half of it in front, plus the swing
 		weapon.Reach = MathF.Max( bounds.Maxs.y, 8f ) + 24f;
 		weapon.Damage = Math.Max( melee.Name is not null ? melee.Damage : stats.Damage, 1 );
+
+		// The skeleton's projectile nodes, which mark where each of its guns fires from
+		var muzzles = creature.Renderer.Model is { } body
+			? body.Bones.AllBones.Select( b => b.Name ).Where( n => n.StartsWith( "ProjectileNode", StringComparison.OrdinalIgnoreCase ) ).ToList()
+			: new List<string>();
 
 		foreach ( var w in stats.Weapons.Where( w => !w.Melee && w.Prefix is not null && w.Damage > 0 ) )
 		{
@@ -172,20 +181,34 @@ internal sealed class CreaturePrefab( string modelPath, string skeleton, float s
 			{
 				Name = w.Name, Damage = w.Damage, Rate = w.Rate, Clip = w.Clip, MinRange = w.MinRange, MaxRange = w.MaxRange,
 				Spread = w.Spread, Speed = w.Speed, Color = w.Color, SplashRadius = w.SplashRadius, SplashDamage = w.SplashDamage,
+				Automatic = w.Automatic, ReloadTime = w.ReloadTime, Gravity = w.Gravity,
+				MuzzleBone = MuzzleFor( w.Name, muzzles ),
 			};
 
 			foreach ( var name in Attacks( w.Prefix ) )
 			{
 				if ( Sequence( name ) is not { } sequence ) continue;
 				float length = MathF.Max( sequence.Stop - sequence.Start, 0.1f );
+
+				// The loop clip plays for as long as an automatic gun fires; it isn't a single shot
+				if ( name.Contains( "loop", StringComparison.OrdinalIgnoreCase ) )
+				{
+					if ( gun.LoopMotion is null && Bare( name ).StartsWith( $"{w.Prefix}attackloop" ) )
+					{
+						gun.LoopMotion = name;
+						gun.LoopFireTime = HitTime( sequence ) ?? 0f;
+					}
+					continue;
+				}
+
 				gun.Motions.Add( name );
 				gun.Lengths.Add( length );
-				gun.HitTimes.Add( sequence.KeyTime( "Hit" ) ?? 0f );
+				gun.HitTimes.Add( HitTime( sequence ) ?? 0f );
 			}
 			gun.AimMotion = animations.Keys.FirstOrDefault( n => Bare( n ) == $"{w.Prefix}aim" );
 
 			// A gun the body has no animations for stays out
-			if ( gun.Motions.Count == 0 && gun.AimMotion is null ) continue;
+			if ( gun.Motions.Count == 0 && gun.AimMotion is null && gun.LoopMotion is null ) continue;
 			weapon.Guns.Add( gun );
 		}
 
@@ -196,7 +219,8 @@ internal sealed class CreaturePrefab( string modelPath, string skeleton, float s
 		}
 
 		float range = weapon.Guns.Count > 0 ? weapon.Guns.Max( g => g.MaxRange ) : weapon.Reach + 16f;
-		float rate = weapon.Guns.Count > 0 ? weapon.Guns.Max( g => g.Rate ) : 1f;
+		// Bursts follow the fastest automatic gun; a semi-automatic paces itself by its attack animation anyway
+		float rate = weapon.Guns.Any( g => g.Automatic ) ? weapon.Guns.Where( g => g.Automatic ).Max( g => g.Rate ) : 1f;
 		int burst = Math.Clamp( (int)MathF.Round( rate * 1.5f ), 1, 30 );
 
 		weapon.UsesAmmo = false;
@@ -211,11 +235,40 @@ internal sealed class CreaturePrefab( string modelPath, string skeleton, float s
 	}
 
 	/// <summary>An animation's name without the folder it's filed under, so "specialanims_1hpattackright" is a 1hp attack.</summary>
-	static string Bare( string name )
+	static string Bare( string name ) => Unfiled( name ).Replace( "_", "" );
+
+	/// <summary>The name without its folder prefix, underscores kept.</summary>
+	static string Unfiled( string name )
 	{
 		foreach ( var folder in new[] { "specialanims_", "locomotion_" } )
 			if ( name.StartsWith( folder ) ) name = name[folder.Length..];
-		return name.Replace( "_", "" );
+		return name;
+	}
+
+	/// <summary>An attack aimed up or down, such as "2hrattackforwardup" or "2hmattackleftup_a".</summary>
+	static bool AimedUpOrDown( string name ) =>
+		System.Text.RegularExpressions.Regex.IsMatch( name, @"attack(left|right|forward|back)?(up|down)(_|\d|$)" );
+
+	/// <summary>When an attack lands: the game marks it "Hit" on blows and "Fire" or "Release" on shots.</summary>
+	static float? HitTime( Sequence sequence ) => sequence.KeyTime( "Hit" ) ?? sequence.KeyTime( "Fire" ) ?? sequence.KeyTime( "Release" );
+
+	/// <summary>
+	/// The projectile node a weapon fires from, by its name: a robot's head laser, its right or left arm, the gatling,
+	/// or the flamer. Anything else uses the first node, or the weapon bone.
+	/// </summary>
+	static string MuzzleFor( string weapon, List<string> nodes )
+	{
+		string Having( string part ) => nodes.FirstOrDefault( n => n.Contains( part, StringComparison.OrdinalIgnoreCase ) );
+		bool Named( string part ) => weapon?.Contains( part, StringComparison.OrdinalIgnoreCase ) == true;
+
+		string found = null;
+		if ( Named( "Head" ) ) found = Having( "HeadLaser" );
+		else if ( Named( "Right" ) ) found = Having( "_Right" );
+		else if ( Named( "Left" ) ) found = Having( "_Left" );
+		else if ( Named( "Gatling" ) ) found = Having( "Gatling" );
+		else if ( Named( "Flame" ) || Named( "Fire" ) ) found = Having( "_Fire" );
+
+		return found ?? nodes.FirstOrDefault() ?? "Weapon";
 	}
 
 	/// <summary>How fast an animation carries the creature, in inches per second: the movement on its root bone.</summary>

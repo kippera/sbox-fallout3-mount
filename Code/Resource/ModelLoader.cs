@@ -38,6 +38,11 @@ internal sealed class ModelLoader( string file, bool exact = false ) : ResourceL
 	protected override object Load()
 	{
 		var nif = new Nif( Host.Read( file ) );
+
+		// The game only blocks movement where a model has Havok collision. Paper, litter, hanging lights, fungus and
+		// decals have none, so in a level they stay out of the player's way (bullets still hit them, by the trace mesh).
+		bool havok = nif.Blocks.Any( b => b.Type is "bhkCollisionObject" or "bhkSPCollisionObject" or "bhkBlendCollisionObject" );
+
 		var batches = new Dictionary<Material, Batch>();
 		var points = new List<Vector3>();
 		var pointIndices = new List<int>();
@@ -140,7 +145,7 @@ internal sealed class ModelLoader( string file, bool exact = false ) : ResourceL
 		builder.AddTraceMesh( points, pointIndices );
 		if ( exact )
 		{
-			builder.AddCollisionMesh( points, pointIndices );
+			if ( havok ) builder.AddCollisionMesh( points, pointIndices );
 		}
 		else if ( MathF.Max( bounds.Size.x, MathF.Max( bounds.Size.y, bounds.Size.z ) ) > LargeProp )
 		{

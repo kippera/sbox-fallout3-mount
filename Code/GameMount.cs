@@ -35,8 +35,8 @@ public sealed class GameMount : BaseGameMount
 	readonly Dictionary<string, Material> materials = new();
 	readonly List<EsmFile> masters = new();
 
-	/// <summary>A record something can be placed from: its type, its model, and for lights the light settings.</summary>
-	internal readonly record struct BaseForm( string Type, string Model, byte[] Light );
+	/// <summary>A record something can be placed from: its type, its model, and for lights the light settings and fade (brightness).</summary>
+	internal readonly record struct BaseForm( string Type, string Model, byte[] Light, float Fade = 1f );
 
 	readonly Dictionary<uint, BaseForm> bases = new();
 	readonly Dictionary<uint, CellEntry> cells = new();
@@ -180,7 +180,8 @@ public sealed class GameMount : BaseGameMount
 					data is { Length: >= 10 } ? BitConverter.ToInt16( data, 8 ) : 5,
 					ai is { Length: >= 1 } ? ai[0] : 1,
 					ai is { Length: >= 2 } ? ai[1] : 2,
-					ai is { Length: >= 20 } && ai[14] != 0 ? BitConverter.ToInt32( ai, 16 ) : 0,
+					// Byte 15 is the Aggro Radius Behavior flag (14 is Assistance)
+					ai is { Length: >= 20 } && ai[15] != 0 ? BitConverter.ToInt32( ai, 16 ) : 0,
 					Weapons( record, Find ) );
 				var npc = new CreaturePrefab( $"mount://fallout3/creatures/{name}.vmdl", skeleton, size, stats );
 				npc.Tags.Add( "npc" );
@@ -205,18 +206,26 @@ public sealed class GameMount : BaseGameMount
 			var stats = weapon.Field( "DATA" );
 			if ( dnam is not { Length: >= 68 } || stats is not { Length: >= 15 } ) continue;
 
-			float speed = 0, splashRadius = 0, splashDamage = 0;
+			bool automatic = (dnam[12] & 0x02) != 0;
+			float reload = dnam.Length >= 96 ? BitConverter.ToSingle( dnam, 92 ) : 0f;
+			float speed = 0, splashRadius = 0, splashDamage = 0, gravity = 0;
 			var color = Color.White;
+			bool lit = false;
+			int kind = -1;
 			if ( find( BitConverter.ToUInt32( dnam, 36 ) ) is { Type: "PROJ" } projectile && projectile.Field( "DATA" ) is { Length: >= 40 } shot )
 			{
-				int kind = BitConverter.ToUInt16( shot, 2 );
+				kind = BitConverter.ToUInt16( shot, 2 );
 				float flies = BitConverter.ToSingle( shot, 8 );
+				gravity = BitConverter.ToSingle( shot, 4 );
 
 				// Beams and anything this fast hit at once
 				if ( kind != 4 && flies > 0 && flies < 6000 ) speed = flies * Scale;
 
 				if ( find( BitConverter.ToUInt32( shot, 20 ) ) is { Type: "LIGH" } flash && flash.Field( "DATA" ) is { Length: >= 11 } light )
+				{
 					color = new Color32( light[8], light[9], light[10] ).ToColor();
+					lit = true;
+				}
 
 				if ( find( BitConverter.ToUInt32( shot, 36 ) ) is { Type: "EXPL" } explosion && explosion.Field( "DATA" ) is { Length: >= 12 } burst )
 				{
@@ -225,6 +234,9 @@ public sealed class GameMount : BaseGameMount
 					if ( !float.IsFinite( splashRadius ) || splashRadius <= 0 || splashRadius > 2000 ) splashRadius = splashDamage = 0;
 				}
 			}
+
+			// Flamers name no light: give the flame a fire colour rather than white
+			if ( kind == 8 && !lit ) color = new Color( 1f, 0.55f, 0.15f );
 
 			list.Add( new WeaponStats(
 				weapon.String( "EDID" ) ?? $"{weapon.FormId:x8}",
@@ -235,7 +247,10 @@ public sealed class GameMount : BaseGameMount
 				BitConverter.ToSingle( dnam, 44 ) * Scale,
 				BitConverter.ToSingle( dnam, 48 ) * Scale,
 				BitConverter.ToSingle( dnam, 20 ),
-				speed, color, splashRadius, splashDamage ) );
+				speed, color, splashRadius, splashDamage,
+				Automatic: automatic,
+				ReloadTime: float.IsFinite( reload ) && reload > 0 ? reload : 0f,
+				Gravity: float.IsFinite( gravity ) ? gravity : 0f ) );
 		}
 		return list.ToArray();
 	}
@@ -263,10 +278,15 @@ public sealed class GameMount : BaseGameMount
 				masters.Add( master );
 
 				foreach ( var record in master.ReadTopGroups( PlaceableTypes ) )
-					bases[record.FormId] = new BaseForm( record.Type, record.String( "MODL" ), record.Type == "LIGH" ? record.Field( "DATA" ) : null );
+					bases[record.FormId] = new BaseForm( record.Type, record.String( "MODL" ), record.Type == "LIGH" ? record.Field( "DATA" ) : null,
+						Fade: record.Type == "LIGH" && record.Field( "FNAM" ) is { Length: >= 4 } fn && BitConverter.ToSingle( fn, 0 ) is var f && float.IsFinite( f ) && f > 0 ? f : 1f );
 
+				// A later master (a DLC) edits a cell an earlier one made: fold its changes into the one entry
 				foreach ( var cell in master.IndexInteriors() )
-					cells[cell.FormId] = cell;
+				{
+					if ( cells.TryGetValue( cell.FormId, out var older ) ) older.Override( cell );
+					else cells[cell.FormId] = cell;
+				}
 			}
 			catch ( Exception e )
 			{
@@ -277,7 +297,7 @@ public sealed class GameMount : BaseGameMount
 		var used = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
 		foreach ( var cell in cells.Values )
 		{
-			if ( cell.ChildrenSize <= 0 ) continue;
+			if ( !cell.HasChildren ) continue;
 			var slug = Slug( cell.EditorId ?? $"{cell.FormId:x8}" );
 			if ( slug.Length == 0 || !used.Add( slug ) ) slug = $"{slug}_{cell.FormId:x8}";
 			context.Add( ResourceType.Scene, $"cells/{slug}", new CellScene( cell ) );
@@ -326,7 +346,14 @@ public sealed class GameMount : BaseGameMount
 	/// One material per distinct look, shared by every model that uses it. Every texture slot is always filled,
 	/// with a neutral stand-in when the game has none, since the engine would otherwise show a placeholder pattern.
 	/// </summary>
-	bool loggedTranslucency;
+	readonly bool[] loggedBlend = new bool[4];
+
+	/// <summary>
+	/// Compiled materials (built by tools/common.sh) for the see-through shaders. The engine's "translucent" flag, which
+	/// keeps a material out of the depth prepass and in the translucent layer, only comes from a compiled material file,
+	/// so see-through materials start as copies of these rather than from Material.Create.
+	/// </summary>
+	static readonly string[] Templates = { null, "materials/fallout/fallout_blend.vmat", "materials/fallout/fallout_add.vmat", "materials/fallout/fallout_multiply.vmat" };
 
 	internal Material GetMaterial( Nif.Surface surface )
 	{
@@ -341,19 +368,14 @@ public sealed class GameMount : BaseGameMount
 		}
 
 		var shader = blend switch { 1 => "shaders/fallout_blend.shader", 2 => "shaders/fallout_add.shader", 3 => "shaders/fallout_multiply.shader", _ => "shaders/fallout.shader" };
-		var material = Material.Create( $"fallout3/material{key.GetHashCode():x8}", shader );
+		var name = $"fallout3/material{key.GetHashCode():x8}";
+		string via = "create";
+		var material = blend == 0 ? Material.Create( name, shader ) : SeeThroughMaterial( blend, name, shader, out via );
 
-		// The renderer sorts by the material's own translucent flag. A material made in code may not take it from the
-		// shader, and a see-through material taken for solid goes into the depth prepass, hiding the world behind it.
-		if ( blend != 0 )
+		if ( blend != 0 && !loggedBlend[blend] )
 		{
-			bool before = material.Flags.IsTranslucent;
-			material.Set( "translucent", 1 );
-			if ( !loggedTranslucency )
-			{
-				loggedTranslucency = true;
-				Log.Info( $"Fallout 3 mount: see-through material translucent flag {before} -> {material.Flags.IsTranslucent}" );
-			}
+			loggedBlend[blend] = true;
+			Log.Info( $"Fallout 3 mount: blend {blend} material via {via}: IsTranslucent={material.Flags.IsTranslucent}" );
 		}
 		material.Set( "Color", LoadTexture( surface.Diffuse ) ?? Flat( "white", new Color32( 255, 255, 255, 255 ) ) );
 
@@ -380,6 +402,30 @@ public sealed class GameMount : BaseGameMount
 
 		lock ( materials ) materials[key] = material;
 		return material;
+	}
+
+	/// <summary>
+	/// A material the renderer treats as translucent: a copy of our compiled template for the blend mode, else of the
+	/// engine's own translucent material with our shader put in, else (still drawn as if solid) one made from the shader.
+	/// A loaded material that failed still reports valid, so the translucent flag is what tells a usable one.
+	/// </summary>
+	static Material SeeThroughMaterial( int blend, string name, string shader, out string via )
+	{
+		if ( Material.Load( Templates[blend] ) is { IsValid: true, Flags.IsTranslucent: true } template && template.CreateCopy( name ) is { } copy )
+		{
+			via = "template";
+			return copy;
+		}
+
+		if ( Material.Load( "materials/dev/primary_white_trans.vmat" ) is { IsValid: true, Flags.IsTranslucent: true } engine && engine.CreateCopy( name ) is { } engineCopy )
+		{
+			engineCopy.Shader = Shader.Load( shader );
+			via = "engine-copy";
+			return engineCopy;
+		}
+
+		via = "create";
+		return Material.Create( name, shader );
 	}
 
 	/// <summary>

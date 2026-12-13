@@ -1,0 +1,4 @@
+Layer0
+{
+	shader "shaders/fallout_multiply.shader"
+}

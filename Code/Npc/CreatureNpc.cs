@@ -50,6 +50,7 @@ public sealed class CreatureNpc : BaseCombatNpc
 	TimeUntil striking;
 	bool strikePending;
 	string attackMotion;
+	bool attackLoops;
 	Action release;
 	GameObject threat;
 
@@ -106,11 +107,27 @@ public sealed class CreatureNpc : BaseCombatNpc
 	{
 		release = onHit;
 		attackMotion = motion;
+		attackLoops = false;
 		attacking = length;
 		striking = hit;
 		strikePending = true;
 		recoiling = 0;
 		Restart( motion, looping: false );
+	}
+
+	/// <summary>
+	/// Plays a looping attack, such as a gatling's spin, for <paramref name="duration"/> seconds while the weapon fires
+	/// on its own clock. Calling it again keeps it going without restarting the clip.
+	/// </summary>
+	internal void HoldAttack( string motion, float duration )
+	{
+		release = null;
+		strikePending = false;
+		attackMotion = motion;
+		attackLoops = true;
+		attacking = duration;
+		recoiling = 0;
+		if ( Renderer.IsValid() && Renderer.Sequence.Name != motion ) Restart( motion, looping: true );
 	}
 
 	protected override void OnUpdate()
@@ -132,7 +149,7 @@ public sealed class CreatureNpc : BaseCombatNpc
 
 		string motion;
 		bool looping = true;
-		if ( attacking > 0 && attackMotion is not null ) { motion = attackMotion; looping = false; }
+		if ( attacking > 0 && attackMotion is not null ) { motion = attackMotion; looping = attackLoops; }
 		else if ( recoiling > 0 ) { motion = RecoilMotion; looping = false; }
 		else if ( speed > RunThreshold && !string.IsNullOrEmpty( RunMotion ) ) motion = RunMotion;
 		else if ( speed > 5f ) motion = WalkMotion ?? RunMotion;
@@ -146,20 +163,22 @@ public sealed class CreatureNpc : BaseCombatNpc
 
 	protected override GameObject CreateRagdoll()
 	{
-		if ( Renderer.IsValid() && !string.IsNullOrEmpty( CorpseModel ) && Model.Load( CorpseModel ) is { IsError: false } corpse )
-		{
-			// Keep the pose it died in: the new model starts from its bind pose
-			var pose = new Dictionary<string, Transform>();
-			if ( Renderer.Model is { } living )
-				foreach ( var bone in living.Bones.AllBones )
-					if ( Renderer.TryGetBoneTransform( bone.Name, out var t ) ) pose[bone.Name] = t;
+		if ( !Renderer.IsValid() || string.IsNullOrEmpty( CorpseModel ) || Model.Load( CorpseModel ) is not { IsError: false } corpse )
+			return base.CreateRagdoll();
 
-			Renderer.Model = corpse;
-			foreach ( var bone in corpse.Bones.AllBones )
-				if ( pose.TryGetValue( bone.Name, out var t ) ) Renderer.SetBoneTransform( bone, t );
-		}
+		// Keep the pose it died in. The ragdoll's bodies start from the new model's bind pose, so each one is put back
+		// where its bone was. The living model and the corpse come from the same skeleton, so bone indices match.
+		var pose = Renderer.GetBoneTransforms( true );
+		Renderer.Model = corpse;
+		var result = base.CreateRagdoll();
 
-		return base.CreateRagdoll();
+		// The engine's own ragdoll is the one switched on; a living creature has no physics to knock down with
+		var physics = Renderer.GetComponents<ModelPhysics>( true ).FirstOrDefault( p => p.Enabled && p.Bodies.Count > 0 );
+		if ( physics.IsValid() )
+			foreach ( var b in physics.Bodies )
+				if ( b.Component.IsValid() && b.Bone >= 0 && b.Bone < pose.Length ) b.Component.WorldTransform = pose[b.Bone];
+
+		return result;
 	}
 
 	void Restart( string motion, bool looping )

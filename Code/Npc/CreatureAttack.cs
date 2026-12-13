@@ -32,6 +32,24 @@ public sealed class CreatureGun
 
 	public float SplashRadius { get; set; }
 	public float SplashDamage { get; set; }
+
+	/// <summary>Fires for as long as the trigger is held, rather than once an animation.</summary>
+	public bool Automatic { get; set; }
+
+	/// <summary>Seconds to reload once the clip is empty; zero takes the default.</summary>
+	public float ReloadTime { get; set; }
+
+	/// <summary>How much of the world's gravity pulls on the shot: spit and grenades arc, lasers don't.</summary>
+	public float Gravity { get; set; }
+
+	/// <summary>The bone this gun's shots come out of, picked from the skeleton's projectile nodes.</summary>
+	public string MuzzleBone { get; set; }
+
+	/// <summary>The looping attack clip played while an automatic gun fires, such as a gatling's spin.</summary>
+	public string LoopMotion { get; set; }
+
+	/// <summary>When in the loop clip the shot is marked; kept for reference, the loop fires on the gun's own rate.</summary>
+	public float LoopFireTime { get; set; }
 }
 
 /// <summary>
@@ -60,7 +78,8 @@ public sealed class CreatureAttack : BaseCombatWeapon
 	static readonly string[] MuzzleBones =
 	[
 		"ProjectileNode", "ProjectileNode_HeadLaser", "ProjectileNode_RGatling", "ProjectileNode_Right", "ProjectileNode_Left",
-		"ProjectileNode_HeadLaser01", "Weapon",
+		"ProjectileNode_HeadLaser01", "ProjectileNode_HeadLaserE", "ProjectileNode_Fire", "ProjectileNode_Sonic",
+		"ProjectileNode_Laser", "ProjectileNode_Stinger1", "Weapon",
 	];
 
 	int lastMelee = -1;
@@ -91,10 +110,12 @@ public sealed class CreatureAttack : BaseCombatWeapon
 		float length = pick >= 0 && pick < chosen.Lengths.Count ? chosen.Lengths[pick] : 0.3f;
 		float interval = 1f / MathF.Max( chosen.Rate, 0.1f );
 
-		if ( chosen.Rate >= 3f || pick < 0 )
+		if ( chosen.Automatic || pick < 0 )
 		{
-			// Rapid fire: the attack loops while the shots go out at the weapon's rate
-			if ( pick >= 0 && !creature.IsAttacking ) creature.BeginAttack( chosen.Motions[pick], length, length, null );
+			// Rapid fire: the attack loops while the shots go out at the weapon's rate. A gun with its own loop clip
+			// (a gatling's spin) holds it for as long as it keeps firing.
+			if ( !string.IsNullOrEmpty( chosen.LoopMotion ) ) creature.HoldAttack( chosen.LoopMotion, interval * 1.5f );
+			else if ( pick >= 0 && !creature.IsAttacking ) creature.BeginAttack( chosen.Motions[pick], length, length, null );
 			Fire( creature, chosen );
 			SetNextPrimaryFire( interval );
 		}
@@ -109,7 +130,7 @@ public sealed class CreatureAttack : BaseCombatWeapon
 		if ( chosen.Clip > 0 && ++shotsInClip >= chosen.Clip )
 		{
 			shotsInClip = 0;
-			SetNextPrimaryFire( 2f );
+			SetNextPrimaryFire( chosen.ReloadTime > 0 ? chosen.ReloadTime : 2f );
 		}
 	}
 
@@ -146,10 +167,22 @@ public sealed class CreatureAttack : BaseCombatWeapon
 		SetNextPrimaryFire( MathF.Max( length, PrimaryDelay ) );
 	}
 
-	/// <summary>The nearest hostile the creature can see.</summary>
+	/// <summary>The target the creature's senses settled on, the one the fight logic is chasing; else the nearest hostile it can see.</summary>
 	static GameObject Target( BaseNpc npc ) => npc.Senses.IsValid()
-		? npc.Senses.VisibleHostiles.Where( h => h.IsValid() ).OrderBy( h => h.WorldPosition.DistanceSquared( npc.WorldPosition ) ).FirstOrDefault()
+		? (npc.Senses.FindBestTarget() is { } best && best.IsValid()
+			? best
+			: npc.Senses.VisibleHostiles.Where( h => h.IsValid() ).OrderBy( h => h.WorldPosition.DistanceSquared( npc.WorldPosition ) ).FirstOrDefault())
 		: null;
+
+	/// <summary>
+	/// The attack belongs to the creature's body and has no model to leave behind; without this every death would
+	/// drop an invisible, enabled "Attack" object into the world.
+	/// </summary>
+	protected override bool OnDrop()
+	{
+		GameObject.Destroy();
+		return false;
+	}
 
 	/// <summary>The moment of the hit: whatever is in front of the creature, within reach, takes the damage.</summary>
 	void Strike( BaseNpc npc )
@@ -180,9 +213,15 @@ public sealed class CreatureAttack : BaseCombatWeapon
 	{
 		if ( !npc.IsValid() || with is null ) return;
 
-		var muzzle = Muzzle( npc );
+		var muzzle = Muzzle( npc, with.MuzzleBone );
 		var target = Target( npc );
 		var aim = target.IsValid() ? target.GetBounds().Center : muzzle + npc.WorldRotation.Forward * with.MaxRange;
+		// A shot that falls is aimed high by as far as it will drop on the way
+		if ( with.Speed > 0f && with.Gravity > 0f )
+		{
+			float flight = (aim - muzzle).Length / with.Speed;
+			aim += Vector3.Up * 0.5f * CreatureShot.Gravity * with.Gravity * flight * flight;
+		}
 		var direction = (aim - muzzle).Normal;
 
 		// Stray within a cone the size of the spread
@@ -205,11 +244,15 @@ public sealed class CreatureAttack : BaseCombatWeapon
 		CreatureShot.Launch( Scene, muzzle, direction * with.Speed, with, npc.GameObject, Attacker, GameObject );
 	}
 
-	static Vector3 Muzzle( BaseNpc npc )
+	/// <summary>Where a shot leaves: the gun's own bone if the skeleton has it, else the first projectile node it has.</summary>
+	static Vector3 Muzzle( BaseNpc npc, string preferred )
 	{
 		if ( npc.Renderer.IsValid() )
+		{
+			if ( !string.IsNullOrEmpty( preferred ) && npc.Renderer.TryGetBoneTransform( preferred, out var own ) ) return own.Position;
 			foreach ( var bone in MuzzleBones )
 				if ( npc.Renderer.TryGetBoneTransform( bone, out var t ) ) return t.Position;
+		}
 
 		return npc.WorldPosition + Vector3.Up * npc.EyeHeight;
 	}
@@ -222,7 +265,10 @@ public sealed class CreatureAttack : BaseCombatWeapon
 public sealed class CreatureShot : Component
 {
 	Vector3 velocity;
-	float damage, splashRadius, splashDamage;
+	/// <summary>The game's gravity, about 9.8 m/s² in inches: a projectile's gravity value scales this.</summary>
+	internal const float Gravity = 386f;
+
+	float damage, splashRadius, splashDamage, gravity;
 	GameObject shooter, attacker, weapon;
 	LineRenderer line;
 	TimeUntil expires;
@@ -250,6 +296,7 @@ public sealed class CreatureShot : Component
 		shot.damage = gun.Damage;
 		shot.splashRadius = gun.SplashRadius;
 		shot.splashDamage = gun.SplashDamage;
+		shot.gravity = gun.Gravity;
 		shot.shooter = shooter;
 		shot.attacker = attacker;
 		shot.weapon = weapon;
@@ -293,6 +340,9 @@ public sealed class CreatureShot : Component
 	protected override void OnFixedUpdate()
 	{
 		if ( beam ) return;
+
+		// Lobbed shots (spit, grenades) fall as the projectile record says
+		velocity += Vector3.Down * Gravity * gravity * Time.Delta;
 
 		var from = WorldPosition;
 		var to = from + velocity * Time.Delta;

@@ -15,39 +15,52 @@ internal sealed class CellScene( CellEntry cell ) : SceneLoader<GameMount>
 	const uint CocMarkerHeading = 0x32, XMarkerHeading = 0x34;
 
 	// LIGH flags
-	const uint LightNegative = 0x4, LightOffByDefault = 0x20, LightSpot = 0x400;
+	const uint LightNegative = 0x4, LightOffByDefault = 0x20, LightSpot = 0x200;
 
-	/// <summary>Only this many of the strongest lights cast shadows, to keep busy rooms fast.</summary>
+	/// <summary>
+	/// Only this many of the strongest lights cast shadows, to keep busy rooms fast. Lights that belong to a model
+	/// (fire barrels, lamps with a bulb mesh) sit inside it and would only shadow the room with their own mesh.
+	/// </summary>
 	const int ShadowedLights = 8;
 
 	protected override void BuildScene()
 	{
 		var placed = cell.File.ReadPlaced( cell );
-		var lights = new List<(Placed Where, float Radius, Color Colour, bool Spot, float Cone)>();
-		(Vector3 Position, float Yaw)? start = null, door = null;
+		var lights = new List<(Placed Where, float Radius, Color Colour, bool Spot, float Cone, bool HasModel)>();
+		(Vector3 Position, float Yaw)? coc = null, heading = null, loadDoor = null, door = null;
 		BBox? bounds = null;
 
 		foreach ( var item in placed )
 		{
 			if ( item.Base is CocMarkerHeading or XMarkerHeading )
 			{
-				if ( item.Base == CocMarkerHeading || start is null ) start = (item.Position, item.Angles.z);
+				if ( item.Base == CocMarkerHeading ) coc ??= (item.Position, item.Angles.z);
+				else heading ??= (item.Position, item.Angles.z);
 				continue;
 			}
 
 			if ( Host.Base( item.Base ) is not { } form ) continue;
 
-			if ( form.Type == "DOOR" && door is null ) door = (item.Position, item.Angles.z);
+			if ( form.Type == "DOOR" )
+			{
+				door ??= (item.Position, item.Angles.z);
+				if ( item.LoadDoor ) loadDoor ??= (item.Position, item.Angles.z);
+			}
 
 			if ( form.Type == "LIGH" && form.Light is { Length: >= 16 } data )
 			{
 				uint flags = BinaryPrimitives.ReadUInt32LittleEndian( data.AsSpan( 12 ) );
 				if ( (flags & (LightNegative | LightOffByDefault)) == 0 )
 				{
-					float radius = item.Radius ?? BinaryPrimitives.ReadUInt32LittleEndian( data.AsSpan( 4 ) );
-					var colour = new Color( data[8] / 255f, data[9] / 255f, data[10] / 255f );
+					float radius = MathF.Max( 1f, BinaryPrimitives.ReadUInt32LittleEndian( data.AsSpan( 4 ) ) + item.RadiusDelta );
+					// FNAM fade is the light's brightness multiplier (1 to 5); alpha is left at 1
+					float fade = form.Fade / 255f;
+					var colour = new Color( data[8] * fade, data[9] * fade, data[10] * fade );
 					float cone = data.Length >= 24 ? BinaryPrimitives.ReadSingleLittleEndian( data.AsSpan( 20 ) ) : 90f;
-					lights.Add( (item, radius, colour, (flags & LightSpot) != 0, cone) );
+					bool hasModel = !string.IsNullOrWhiteSpace( form.Model );
+					// Black lights add nothing; some are placeholders the game's scripts recolour
+					if ( data[8] + data[9] + data[10] > 0 )
+						lights.Add( (item, radius, colour, (flags & LightSpot) != 0, cone, hasModel) );
 				}
 			}
 
@@ -70,7 +83,7 @@ internal sealed class CellScene( CellEntry cell ) : SceneLoader<GameMount>
 		}
 
 		int shadowed = 0;
-		foreach ( var (where, radius, colour, spot, cone) in lights.OrderByDescending( l => l.Radius ) )
+		foreach ( var (where, radius, colour, spot, cone, hasModel) in lights.OrderByDescending( l => (l.HasModel ? 0 : 1, l.Radius) ) )
 		{
 			var go = new GameObject( true, spot ? "Spot light" : "Light" );
 			go.WorldPosition = GameMount.ToEngine( where.Position );
@@ -93,7 +106,7 @@ internal sealed class CellScene( CellEntry cell ) : SceneLoader<GameMount>
 			}
 
 			light.LightColor = colour;
-			light.Shadows = shadowed++ < ShadowedLights;
+			light.Shadows = !hasModel && shadowed++ < ShadowedLights;
 
 			// The game's lights don't scatter into the air. Dozens of them doing so turns a lit hall into white haze.
 			light.FogMode = Light.FogInfluence.Disabled;
@@ -101,16 +114,26 @@ internal sealed class CellScene( CellEntry cell ) : SceneLoader<GameMount>
 
 		AddCellLighting();
 
+		AddSpawn( coc, loadDoor, heading, door, bounds );
+	}
+
+	/// <summary>
+	/// Where the player starts: the console's marker, else just inside a door that leads out of the cell (the
+	/// game's load doors face into the room they belong to), else a heading marker, else any door, else the middle.
+	/// </summary>
+	static void AddSpawn( (Vector3 Position, float Yaw)? coc, (Vector3 Position, float Yaw)? loadDoor,
+		(Vector3 Position, float Yaw)? heading, (Vector3 Position, float Yaw)? door, BBox? bounds )
+	{
 		var spawn = new GameObject( true, "Spawn" );
-		if ( start is { } marker )
+		// The heading marker stays ahead of doors: where a door's arrival side is isn't known from the door alone
+		if ( (coc ?? heading) is { } marker )
 		{
 			spawn.WorldPosition = GameMount.ToEngine( marker.Position ) + Vector3.Up * 4;
-			spawn.WorldRotation = Rotation.FromYaw( -marker.Yaw.RadianToDegree() );
+			spawn.WorldRotation = Heading( marker.Yaw );
 		}
-		else if ( door is { } entry )
+		else if ( (loadDoor ?? door) is { } entry )
 		{
-			// Just inside the door: the game's doors face into the room they belong to
-			var facing = Rotation.FromYaw( -entry.Yaw.RadianToDegree() );
+			var facing = Heading( entry.Yaw );
 			spawn.WorldPosition = GameMount.ToEngine( entry.Position ) + facing.Forward * 48 + Vector3.Up * 4;
 			spawn.WorldRotation = facing;
 		}
@@ -120,6 +143,9 @@ internal sealed class CellScene( CellEntry cell ) : SceneLoader<GameMount>
 		}
 		spawn.AddComponent<SpawnPoint>();
 	}
+
+	/// <summary>The game's forward is local +Y, so its z angle (clockwise, radians) is an engine yaw of 90° minus it.</summary>
+	static Rotation Heading( float z ) => Rotation.FromYaw( 90f - z.RadianToDegree() );
 
 	/// <summary>The cell's ambient colour and its soft directional fill, over a black background.</summary>
 	void AddCellLighting()
@@ -133,6 +159,8 @@ internal sealed class CellScene( CellEntry cell ) : SceneLoader<GameMount>
 
 		var ambient = new Color( lighting[0] / 255f, lighting[1] / 255f, lighting[2] / 255f );
 		new GameObject( true, "Ambient" ).AddComponent<AmbientLight>().Color = ambient;
+
+		AddFog( lighting );
 
 		var directional = new Color( lighting[4] / 255f, lighting[5] / 255f, lighting[6] / 255f );
 		if ( directional.r + directional.g + directional.b <= 0.01f ) return;
@@ -149,6 +177,28 @@ internal sealed class CellScene( CellEntry cell ) : SceneLoader<GameMount>
 		light.LightColor = directional * Math.Clamp( fade, 0f, 2f );
 		light.Shadows = false;
 		light.FogMode = Light.FogInfluence.Disabled;
+	}
+
+	/// <summary>
+	/// The cell's distance fog (XCLL: colour at 8, near at 12, far at 16, power at 36). Only the air is fogged;
+	/// the sky stays black.
+	/// </summary>
+	static void AddFog( byte[] lighting )
+	{
+		if ( lighting.Length < 20 ) return;
+		float near = BinaryPrimitives.ReadSingleLittleEndian( lighting.AsSpan( 12 ) );
+		float far = BinaryPrimitives.ReadSingleLittleEndian( lighting.AsSpan( 16 ) );
+		float power = lighting.Length >= 40 ? BinaryPrimitives.ReadSingleLittleEndian( lighting.AsSpan( 36 ) ) : 1f;
+		if ( !(far > near && far > 0) ) return;
+
+		var fog = new GameObject( true, "Fog" ).AddComponent<Fog>();
+		fog.FogEnabled = true;
+		fog.DistanceEnabled = true;
+		fog.Mode = Sandbox.Rendering.FogMode.Distance;
+		fog.DistanceRange = new Vector2( near * GameMount.Scale, far * GameMount.Scale );
+		fog.FalloffExponent = power > 0 ? power : 1f;
+		fog.ColorSource = FogColorSource.Constant;
+		fog.Color = new Color( lighting[8] / 255f, lighting[9] / 255f, lighting[10] / 255f );
 	}
 
 	/// <summary>

@@ -4,7 +4,11 @@ using System.Text;
 
 namespace Fallout.Formats;
 
-/// <summary>An interior cell: what it's called, how it's lit, and where its placed objects are stored.</summary>
+/// <summary>
+/// An interior cell: what it's called, how it's lit, and where its placed objects are stored. A later master can
+/// edit a cell and add, move, delete or disable its objects, so a cell keeps one block of objects per master that
+/// touches it, in load order.
+/// </summary>
 sealed class CellEntry
 {
 	public uint FormId;
@@ -14,10 +18,34 @@ sealed class CellEntry
 	public EsmFile File;
 	public long ChildrenOffset;
 	public long ChildrenSize;
+
+	/// <summary>Every master's block of this cell's objects, in load order.</summary>
+	public readonly List<(EsmFile File, long Offset, long Size)> Parts = new();
+
+	public bool HasChildren => Parts.Count > 0;
+
+	/// <summary>
+	/// Takes a later master's copy of this cell on top of this one. Its objects are added to the list rather than
+	/// replacing it: a DLC's copy of a cell usually holds only the handful of objects it changes.
+	/// </summary>
+	public void Override( CellEntry newer )
+	{
+		Parts.AddRange( newer.Parts );
+		if ( newer.EditorId is not null ) EditorId = newer.EditorId;
+		if ( newer.Name is not null ) Name = newer.Name;
+		if ( newer.Lighting is not null ) Lighting = newer.Lighting;
+		if ( !newer.HasChildren ) return;
+		File = newer.File;
+		ChildrenOffset = newer.ChildrenOffset;
+		ChildrenSize = newer.ChildrenSize;
+	}
 }
 
-/// <summary>An object placed in a cell.</summary>
-readonly record struct Placed( uint Base, Vector3 Position, Vector3 Angles, float Scale, float? Radius );
+/// <summary>
+/// An object placed in a cell. RadiusDelta is added to a light's own radius; LoadDoor marks a door that leads to
+/// another cell.
+/// </summary>
+readonly record struct Placed( uint Base, Vector3 Position, Vector3 Angles, float Scale, float RadiusDelta, bool LoadDoor );
 
 /// <summary>
 /// A master file kept open for reading on demand. Form ids are made global: a record's top byte names one of
@@ -183,6 +211,7 @@ sealed class EsmFile : IDisposable
 				{
 					last.ChildrenOffset = at + 24;
 					last.ChildrenSize = size - 24;
+					last.Parts.Add( (this, at + 24, size - 24) );
 				}
 				else if ( groupType is 2 or 3 )
 				{
@@ -213,29 +242,55 @@ sealed class EsmFile : IDisposable
 		}
 	}
 
-	/// <summary>The objects placed in a cell, skipping deleted and initially disabled ones.</summary>
+	/// <summary>
+	/// The objects placed in a cell, read from every master that touches it. A later master's copy of an object
+	/// replaces the earlier one, and deleted or initially disabled objects are dropped only after that, so a DLC
+	/// deleting or disabling a base game object takes effect.
+	/// </summary>
 	public List<Placed> ReadPlaced( CellEntry cell )
 	{
-		var records = new List<EsmRecord>();
-		if ( cell.ChildrenSize <= 0 ) return [];
-		lock ( gate ) ReadRecords( cell.ChildrenOffset, cell.ChildrenOffset + cell.ChildrenSize, new HashSet<string> { "REFR" }, records );
-
-		var placed = new List<Placed>( records.Count );
-		foreach ( var record in records )
+		var merged = new Dictionary<uint, (EsmFile File, EsmRecord Record)>();
+		var types = new HashSet<string> { "REFR" };
+		foreach ( var part in cell.Parts )
 		{
-			if ( (record.Flags & (DeletedFlag | DisabledFlag)) != 0 ) continue;
+			var records = new List<EsmRecord>();
+			lock ( part.File.gate ) part.File.ReadRecords( part.Offset, part.Offset + part.Size, types, records );
+			foreach ( var record in records ) merged[record.FormId] = (part.File, record);
+		}
+
+		var placed = new List<Placed>( merged.Count );
+		foreach ( var (id, (file, record)) in merged )
+		{
+			if ( (record.Flags & DeletedFlag) != 0 || Disabled( merged, id, 0 ) ) continue;
 			var name = record.Field( "NAME" );
 			var data = record.Field( "DATA" );
 			if ( name is not { Length: >= 4 } || data is not { Length: >= 24 } ) continue;
 
 			float F( int i ) => BinaryPrimitives.ReadSingleLittleEndian( data.AsSpan( i * 4 ) );
 			var scale = record.Field( "XSCL" ) is { Length: >= 4 } s ? BinaryPrimitives.ReadSingleLittleEndian( s ) : 1f;
-			float? radius = record.Field( "XRAD" ) is { Length: >= 4 } r ? BinaryPrimitives.ReadSingleLittleEndian( r ) : null;
+			// XRDS is the light radius change; XRAD is radiation and has nothing to do with lights
+			var radiusDelta = record.Field( "XRDS" ) is { Length: >= 4 } r ? BinaryPrimitives.ReadSingleLittleEndian( r ) : 0f;
+			bool loadDoor = record.Field( "XTEL" ) is not null;
 
-			placed.Add( new Placed( Global( BinaryPrimitives.ReadUInt32LittleEndian( name ) ),
-				new Vector3( F( 0 ), F( 1 ), F( 2 ) ), new Vector3( F( 3 ), F( 4 ), F( 5 ) ), scale, radius ) );
+			placed.Add( new Placed( file.Global( BinaryPrimitives.ReadUInt32LittleEndian( name ) ),
+				new Vector3( F( 0 ), F( 1 ), F( 2 ) ), new Vector3( F( 3 ), F( 4 ), F( 5 ) ), scale, radiusDelta, loadDoor ) );
 		}
 		return placed;
+	}
+
+	/// <summary>
+	/// Whether an object starts out disabled: by its own flag, or through its enable parent (XESP), which switches
+	/// whole sets of objects on or off together, e.g. the player house themes. A parent outside the cell counts as enabled.
+	/// </summary>
+	static bool Disabled( Dictionary<uint, (EsmFile File, EsmRecord Record)> refs, uint id, int depth )
+	{
+		if ( depth > 16 || !refs.TryGetValue( id, out var entry ) ) return false;
+		if ( (entry.Record.Flags & DisabledFlag) != 0 ) return true;
+		if ( entry.Record.Field( "XESP" ) is not { Length: >= 5 } parent ) return false;
+
+		uint parentId = entry.File.Global( BinaryPrimitives.ReadUInt32LittleEndian( parent ) );
+		bool opposite = (parent[4] & 1) != 0;
+		return Disabled( refs, parentId, depth + 1 ) ^ opposite;
 	}
 
 	static List<(string Type, byte[] Data)> Fields( byte[] body )

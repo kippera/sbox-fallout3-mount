@@ -100,12 +100,19 @@ static class Program
 		foreach ( var (m, c) in errors.OrderByDescending( x => x.Value ).Take( 6 ) ) Console.WriteLine( $"  ! {c} x {m}" );
 	}
 
+	// Cells whose object counts show the DLC merge (Vault87a, MetroCenter01) and enable parents (Megaton) working
+	static readonly string[] Watched = { "Vault87a", "MetroCenter01", "MegatonClinic", "MegatonPlayerHouse", "DLC01SteelMill02" };
+
 	static void CheckCells( Assembly asm, Dictionary<string, object> files, string game, string[] masters )
 	{
 		var esmType = asm.GetType( "Fallout.Formats.EsmFile", true );
 		var placeable = (IReadOnlySet<string>)asm.GetType( "Fallout.GameMount", true ).GetField( "PlaceableTypes", BF ).GetValue( null );
 		var bases = new Dictionary<uint, string>();
+		// A later master's copy of a cell is merged into the first one, as the mount does
+		var cellType = asm.GetType( "Fallout.Formats.CellEntry", true );
+		var overrideCell = cellType.GetMethod( "Override" );
 		var cells = new List<(object File, object Cell)>();
+		var byId = new Dictionary<uint, int>();
 		foreach ( var master in masters )
 		{
 			var path = Path.Combine( game, "Data", master );
@@ -116,7 +123,12 @@ static class Program
 				var rt = record.GetType();
 				bases[(uint)rt.GetField( "FormId" ).GetValue( record )] = (string)rt.GetMethod( "String" ).Invoke( record, new object[] { "MODL" } ) ?? "";
 			}
-			foreach ( var cell in (IList)esmType.GetMethod( "IndexInteriors" ).Invoke( file, null ) ) cells.Add( (file, cell) );
+			foreach ( var cell in (IList)esmType.GetMethod( "IndexInteriors" ).Invoke( file, null ) )
+			{
+				uint id = (uint)cellType.GetField( "FormId" ).GetValue( cell );
+				if ( byId.TryGetValue( id, out int at ) ) overrideCell.Invoke( cells[at].Cell, new object[] { cell } );
+				else { byId[id] = cells.Count; cells.Add( (file, cell) ); }
+			}
 		}
 
 		int placedTotal = 0, unknownBase = 0, missingModel = 0, withModel = 0;
@@ -133,7 +145,7 @@ static class Program
 				if ( files.ContainsKey( f ) ) withModel++; else missingModel++;
 			}
 			var name = (string)cell.GetType().GetField( "EditorId" ).GetValue( cell );
-			if ( name != null && name.StartsWith( "Vault101" ) ) Console.WriteLine( $"    {name}: {placed.Count} objects" );
+			if ( name != null && (name.StartsWith( "Vault101" ) || Array.IndexOf( Watched, name ) >= 0) ) Console.WriteLine( $"    {name}: {placed.Count} objects" );
 		}
 		Console.WriteLine( $"interior cells {cells.Count}, base records {bases.Count}; placed objects {placedTotal}: with a model {withModel}, model missing {missingModel}, base not found {unknownBase}" );
 	}
