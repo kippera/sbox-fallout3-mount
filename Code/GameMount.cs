@@ -269,8 +269,9 @@ public sealed class GameMount : BaseGameMount
 		// A missing normal map means a flat surface with no shine (its alpha is the specular mask)
 		material.Set( "Normal", LoadTexture( surface.Normal ) ?? Flat( "normal", new Color32( 128, 128, 255, 0 ) ) );
 
-		// A glow map is tinted by the emissive colour; with no glow map the emissive colour lights the whole surface
-		material.Set( "Glow", LoadTexture( surface.Glow ) ?? Flat( "white", new Color32( 255, 255, 255, 255 ) ) );
+		// A glow map is tinted by the emissive colour. Without one nothing glows: the game gives most surfaces an
+		// emissive colour (Vault walls carry 0.65 grey) that only ever tints a glow map.
+		material.Set( "Glow", LoadTexture( surface.Glow ) ?? Flat( "black", new Color32( 0, 0, 0, 255 ) ) );
 		material.Set( "EnvMask", LoadTexture( surface.EnvironmentMask ) ?? Flat( "white", new Color32( 255, 255, 255, 255 ) ) );
 
 		material.SetFeature( "F_BLEND", blend );
