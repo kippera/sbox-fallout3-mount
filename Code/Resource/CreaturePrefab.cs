@@ -5,14 +5,16 @@ using Sandbox.Npcs.Layers;
 namespace Fallout;
 
 /// <summary>The numbers a creature record gives its AI: health, attack damage, and the AI data (AIDT) fields.</summary>
-internal readonly record struct CreatureStats( string Title, int Health, int Damage, int Aggression, int Confidence, int AggroRadius, WeaponStats[] Weapons );
+internal readonly record struct CreatureStats( string Title, int Health, int Damage, int Aggression, int Confidence, int AggroRadius, WeaponStats[] Weapons,
+	CreatureSoundSet Sounds = null );
 
 /// <summary>
 /// A weapon from a creature's inventory: its record (WEAP) and the projectile it fires (PROJ). Distances and speeds
 /// are already in inches; <see cref="Speed"/> is zero for beams and bullets, which hit at once.
 /// </summary>
 internal readonly record struct WeaponStats( string Name, int AnimType, float Damage, float Rate, int Clip, float MinRange, float MaxRange,
-	float Spread, float Speed, Color Color, float SplashRadius, float SplashDamage, bool Automatic = false, float ReloadTime = 0f, float Gravity = 0f )
+	float Spread, float Speed, Color Color, float SplashRadius, float SplashDamage, bool Automatic = false, float ReloadTime = 0f, float Gravity = 0f,
+	WeaponEffects Effects = null )
 {
 	/// <summary>The animation set the game plays for this kind of weapon, by its animation type.</summary>
 	public string Prefix => AnimType switch
@@ -131,6 +133,7 @@ internal sealed class CreaturePrefab( string modelPath, string skeleton, float s
 			creature.RunThreshold = (walkSpeed + runSpeed) * 0.5f;
 
 			AddAttack( go, creature, animations, bounds );
+			AddSounds( creature, animations );
 		}
 
 		return builder.Create();
@@ -183,6 +186,7 @@ internal sealed class CreaturePrefab( string modelPath, string skeleton, float s
 				Spread = w.Spread, Speed = w.Speed, Color = w.Color, SplashRadius = w.SplashRadius, SplashDamage = w.SplashDamage,
 				Automatic = w.Automatic, ReloadTime = w.ReloadTime, Gravity = w.Gravity,
 				MuzzleBone = MuzzleFor( w.Name, muzzles ),
+				Effects = w.Effects,
 			};
 
 			foreach ( var name in Attacks( w.Prefix ) )
@@ -286,6 +290,51 @@ internal sealed class CreaturePrefab( string modelPath, string skeleton, float s
 		float distance = (to - from).WithZ( 0 ).Length;
 		if ( distance < 1f ) return null;
 		return distance / length * GameMount.Scale * size;
+	}
+
+	/// <summary>
+	/// The creature's sounds by what it's doing, and the moments in the animations it uses that make a sound: a
+	/// "Sound: name" key plays that sound, and the walk and run's "Enum: Left" / "Enum: Right" keys are its footsteps.
+	/// </summary>
+	void AddSounds( CreatureNpc creature, Dictionary<string, string> animations )
+	{
+		var sounds = stats.Sounds ?? CreatureSoundSet.None;
+		creature.LeftFootSounds = [.. sounds.LeftFoot];
+		creature.RightFootSounds = [.. sounds.RightFoot];
+		creature.IdleSounds = [.. sounds.Idle];
+		creature.AwareSounds = [.. sounds.Aware];
+		creature.AttackSounds = [.. sounds.Attack];
+		creature.HitSounds = [.. sounds.Hit];
+		creature.DeathSounds = [.. sounds.Death];
+
+		var used = new HashSet<string>( StringComparer.OrdinalIgnoreCase ) { creature.IdleMotion, creature.WalkMotion, creature.RunMotion, creature.RecoilMotion };
+		if ( creature.Weapon is CreatureAttack attack )
+		{
+			foreach ( var motion in attack.Motions ) used.Add( motion );
+			foreach ( var gun in attack.Guns )
+			{
+				foreach ( var motion in gun.Motions ) used.Add( motion );
+				used.Add( gun.AimMotion );
+				used.Add( gun.LoopMotion );
+			}
+		}
+
+		var culture = System.Globalization.CultureInfo.InvariantCulture;
+		foreach ( var motion in used )
+		{
+			if ( string.IsNullOrEmpty( motion ) || !animations.TryGetValue( motion, out var file ) || Read( file ) is not { } sequence ) continue;
+			foreach ( var (time, text) in sequence.TextKeys )
+			{
+				if ( string.IsNullOrWhiteSpace( text ) ) continue;
+				var key = text.Trim();
+				string what = null;
+				if ( key.StartsWith( "Sound:", StringComparison.OrdinalIgnoreCase ) && Host.SoundId( key[6..] ) is var id && id != 0 ) what = id.ToString( culture );
+				else if ( key.Equals( "Enum: Left", StringComparison.OrdinalIgnoreCase ) || key.Equals( "Enum:Left", StringComparison.OrdinalIgnoreCase ) ) what = "L";
+				else if ( key.Equals( "Enum: Right", StringComparison.OrdinalIgnoreCase ) || key.Equals( "Enum:Right", StringComparison.OrdinalIgnoreCase ) ) what = "R";
+				if ( what is null ) continue;
+				creature.MotionKeys.Add( $"{motion}|{MathF.Max( time - sequence.Start, 0f ).ToString( culture )}|{what}" );
+			}
+		}
 	}
 
 	Sequence Read( string file )

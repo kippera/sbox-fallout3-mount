@@ -6,7 +6,7 @@ namespace Fallout;
 /// Mounts Fallout 3 from its official archives: every model becomes a spawnable prop and every texture a texture.
 /// Only the game's and DLC's own archives are read, so mods in the Data folder don't leak in.
 /// </summary>
-public sealed class GameMount : BaseGameMount
+public sealed partial class GameMount : BaseGameMount
 {
 	public override string Ident => "fallout3";
 	public override string Title => "Fallout 3";
@@ -24,6 +24,7 @@ public sealed class GameMount : BaseGameMount
 	[
 		"Fallout - Meshes.bsa", "Fallout - Textures.bsa", "Fallout - Misc.bsa",
 		"Anchorage - Main.bsa", "ThePitt - Main.bsa", "BrokenSteel - Main.bsa", "PointLookout - Main.bsa", "Zeta - Main.bsa",
+		"Fallout - Sound.bsa", "Anchorage - Sounds.bsa", "ThePitt - Sounds.bsa", "BrokenSteel - Sounds.bsa", "PointLookout - Sounds.bsa", "Zeta - Sounds.bsa",
 	];
 
 	/// <summary>Model folders that only hold distant low detail versions, markers or effects nobody would spawn.</summary>
@@ -36,7 +37,7 @@ public sealed class GameMount : BaseGameMount
 	readonly List<EsmFile> masters = new();
 
 	/// <summary>A record something can be placed from: its type, its model, and for lights the light settings and fade (brightness).</summary>
-	internal readonly record struct BaseForm( string Type, string Model, byte[] Light, float Fade = 1f );
+	internal readonly record struct BaseForm( string Type, string Model, byte[] Light, float Fade = 1f, uint Sound = 0 );
 
 	readonly Dictionary<uint, BaseForm> bases = new();
 	readonly Dictionary<uint, CellEntry> cells = new();
@@ -62,6 +63,8 @@ public sealed class GameMount : BaseGameMount
 		files.Clear();
 		bases.Clear();
 		cells.Clear();
+		forms.Clear();
+		ClearSounds();
 		foreach ( var master in masters ) master.Dispose();
 		masters.Clear();
 		foreach ( var archive in archives ) archive.Dispose();
@@ -103,6 +106,9 @@ public sealed class GameMount : BaseGameMount
 			}
 		}
 
+		Current = this;
+		AddSoundFiles( context );
+		OpenMasters();
 		AddCreatures( context );
 		AddCells( context );
 
@@ -122,34 +128,10 @@ public sealed class GameMount : BaseGameMount
 		var seen = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
 		var names = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
 
-		// The weapons and projectiles creatures carry, from the first master: the add-ons' creatures mostly use its own
-		Dictionary<uint, EsmRecord> baseRecords = null;
-
-		foreach ( var master in Masters )
+		foreach ( var master in masters )
 		{
-			var path = $"Data/{master}";
-			if ( !fileSystem.FileExists( path ) ) continue;
-
-			List<EsmRecord> records;
-			try
+			foreach ( var record in master.ReadTopGroups( CreatureTypes ) )
 			{
-				using var stream = fileSystem.OpenRead( path );
-				records = Esm.Read( stream, new HashSet<string> { "CREA", "WEAP", "PROJ", "LIGH", "EXPL" } );
-			}
-			catch ( Exception e )
-			{
-				Log.Warning( e, $"Couldn't read creatures from {master}" );
-				continue;
-			}
-
-			var local = new Dictionary<uint, EsmRecord>();
-			foreach ( var record in records ) local.TryAdd( record.FormId, record );
-			baseRecords ??= local;
-			EsmRecord Find( uint id ) => local.TryGetValue( id, out var r ) || baseRecords.TryGetValue( id & 0x00FFFFFF, out r ) ? r : null;
-
-			foreach ( var record in records )
-			{
-				if ( record.Type != "CREA" ) continue;
 				var model = record.String( "MODL" );
 				var parts = record.Strings( "NIFZ" );
 				if ( string.IsNullOrWhiteSpace( model ) || parts.Count == 0 ) continue;
@@ -182,7 +164,8 @@ public sealed class GameMount : BaseGameMount
 					ai is { Length: >= 2 } ? ai[1] : 2,
 					// Byte 15 is the Aggro Radius Behavior flag (14 is Assistance)
 					ai is { Length: >= 20 } && ai[15] != 0 ? BitConverter.ToInt32( ai, 16 ) : 0,
-					Weapons( record, Find ) );
+					Weapons( master, record ),
+					CreatureSounds( master, record ) );
 				var npc = new CreaturePrefab( $"mount://fallout3/creatures/{name}.vmdl", skeleton, size, stats );
 				npc.Tags.Add( "npc" );
 				context.Add( ResourceType.PrefabFile, $"npcs/{name}.prefab", npc );
@@ -192,19 +175,24 @@ public sealed class GameMount : BaseGameMount
 
 	/// <summary>
 	/// The weapons in a creature's inventory (CNTO), with the numbers its AI fights by: damage, fire rate, ranges,
-	/// spread, and from the projectile record how fast the shot flies, its colour and its explosion.
+	/// spread; from the projectile record how fast the shot flies, its colour, model and explosion; and the sounds and
+	/// effects of firing and hitting. Every reference is resolved in the file of the record that makes it.
 	/// </summary>
-	static WeaponStats[] Weapons( EsmRecord creature, Func<uint, EsmRecord> find )
+	WeaponStats[] Weapons( EsmFile file, EsmRecord creature )
 	{
 		var list = new List<WeaponStats>();
 		foreach ( var (type, data) in creature.Fields )
 		{
 			if ( type != "CNTO" || data.Length < 4 ) continue;
-			if ( find( BitConverter.ToUInt32( data, 0 ) ) is not { Type: "WEAP" } weapon ) continue;
+			if ( Form( file, BitConverter.ToUInt32( data, 0 ) ) is not { Record.Type: "WEAP" } weaponForm ) continue;
+			var (weaponFile, weapon) = weaponForm;
 
 			var dnam = weapon.Field( "DNAM" );
 			var stats = weapon.Field( "DATA" );
 			if ( dnam is not { Length: >= 68 } || stats is not { Length: >= 15 } ) continue;
+
+			uint Ref( EsmFile owner, EsmRecord record, string field, int offset = 0 ) =>
+				record.Field( field ) is { } bytes && bytes.Length >= offset + 4 ? owner.Global( BitConverter.ToUInt32( bytes, offset ) ) : 0;
 
 			bool automatic = (dnam[12] & 0x02) != 0;
 			float reload = dnam.Length >= 96 ? BitConverter.ToSingle( dnam, 92 ) : 0f;
@@ -212,31 +200,72 @@ public sealed class GameMount : BaseGameMount
 			var color = Color.White;
 			bool lit = false;
 			int kind = -1;
-			if ( find( BitConverter.ToUInt32( dnam, 36 ) ) is { Type: "PROJ" } projectile && projectile.Field( "DATA" ) is { Length: >= 40 } shot )
+
+			// Firing: the 3D shot sound, or for guns that only loop (the minigun's spin) that loop
+			uint fireSound = Ref( weaponFile, weapon, "SNAM" );
+			if ( fireSound == 0 ) fireSound = Ref( weaponFile, weapon, "NAM7" );
+			var effects = new WeaponEffects { FireSound = fireSound };
+
+			if ( Form( weaponFile, BitConverter.ToUInt32( dnam, 36 ) ) is { Record.Type: "PROJ" } projectileForm
+				&& projectileForm.Record.Field( "DATA" ) is { Length: >= 52 } shot )
 			{
+				var (projectileFile, projectile) = projectileForm;
 				kind = BitConverter.ToUInt16( shot, 2 );
 				float flies = BitConverter.ToSingle( shot, 8 );
 				gravity = BitConverter.ToSingle( shot, 4 );
 
-				// Beams and anything this fast hit at once
-				if ( kind != 4 && flies > 0 && flies < 6000 ) speed = flies * Scale;
+				// Beams hit at once; everything else flies, as in the game
+				if ( kind != 4 && flies > 0 ) speed = flies * Scale;
 
-				if ( find( BitConverter.ToUInt32( shot, 20 ) ) is { Type: "LIGH" } flash && flash.Field( "DATA" ) is { Length: >= 11 } light )
+				if ( Form( projectileFile, BitConverter.ToUInt32( shot, 20 ) ) is { Record.Type: "LIGH" } flash && flash.Record.Field( "DATA" ) is { Length: >= 11 } light )
 				{
 					color = new Color32( light[8], light[9], light[10] ).ToColor();
 					lit = true;
 				}
 
-				if ( find( BitConverter.ToUInt32( shot, 36 ) ) is { Type: "EXPL" } explosion && explosion.Field( "DATA" ) is { Length: >= 12 } burst )
+				effects.Beam = kind == 4;
+				effects.ProjectileModel = EffectModelPath( projectile.String( "MODL" ) );
+				effects.MuzzleModel = EffectModelPath( projectile.String( "NAM1" ) );
+				effects.TracerChance = BitConverter.ToSingle( shot, 24 );
+				effects.ProjectileSound = projectileFile.Global( BitConverter.ToUInt32( shot, 40 ) );
+				effects.MuzzleTime = Math.Clamp( BitConverter.ToSingle( shot, 44 ), 0.02f, 1f );
+				effects.FadeTime = Math.Clamp( BitConverter.ToSingle( shot, 48 ), 0.05f, 2f );
+
+				if ( Form( projectileFile, BitConverter.ToUInt32( shot, 36 ) ) is { Record.Type: "EXPL" } explosionForm && explosionForm.Record.Field( "DATA" ) is { Length: >= 20 } burst )
 				{
+					var (explosionFile, explosion) = explosionForm;
 					splashDamage = BitConverter.ToSingle( burst, 4 );
 					splashRadius = BitConverter.ToSingle( burst, 8 ) * Scale;
 					if ( !float.IsFinite( splashRadius ) || splashRadius <= 0 || splashRadius > 2000 ) splashRadius = splashDamage = 0;
+
+					effects.ExplosionModel = EffectModelPath( explosion.String( "MODL" ) );
+					effects.ExplosionSound = explosionFile.Global( BitConverter.ToUInt32( burst, 16 ) );
+					if ( burst.Length >= 36 ) effects.ExplosionSound2 = explosionFile.Global( BitConverter.ToUInt32( burst, 32 ) );
+					if ( Form( explosionFile, BitConverter.ToUInt32( burst, 12 ) ) is { Record.Type: "LIGH" } blast && blast.Record.Field( "DATA" ) is { Length: >= 11 } glow )
+						effects.ExplosionLight = new Color32( glow[8], glow[9], glow[10] ).ToColor();
+				}
+			}
+
+			// What a hit leaves on each kind of surface: IPDS lists one IPCT per material, each a model and a sound
+			if ( Form( weaponFile, weapon.Field( "INAM" ) is { Length: >= 4 } inam ? BitConverter.ToUInt32( inam, 0 ) : 0 ) is { Record.Type: "IPDS" } setForm
+				&& setForm.Record.Field( "DATA" ) is { Length: >= 40 } set )
+			{
+				int slots = Math.Min( set.Length / 4, 12 );
+				effects.ImpactModels = new string[slots];
+				effects.ImpactSounds = new uint[slots];
+				for ( int i = 0; i < slots; i++ )
+				{
+					if ( Form( setForm.File, BitConverter.ToUInt32( set, i * 4 ) ) is not { Record.Type: "IPCT" } impactForm ) continue;
+					var (impactFile, impact) = impactForm;
+					effects.ImpactModels[i] = EffectModelPath( impact.String( "MODL" ) );
+					effects.ImpactSounds[i] = Ref( impactFile, impact, "SNAM" );
+					if ( impact.Field( "DATA" ) is { Length: >= 4 } timing ) effects.ImpactTime = Math.Clamp( BitConverter.ToSingle( timing, 0 ), 0.1f, 3f );
 				}
 			}
 
 			// Flamers name no light: give the flame a fire colour rather than white
 			if ( kind == 8 && !lit ) color = new Color( 1f, 0.55f, 0.15f );
+			effects.MuzzleLight = color;
 
 			list.Add( new WeaponStats(
 				weapon.String( "EDID" ) ?? $"{weapon.FormId:x8}",
@@ -250,7 +279,8 @@ public sealed class GameMount : BaseGameMount
 				speed, color, splashRadius, splashDamage,
 				Automatic: automatic,
 				ReloadTime: float.IsFinite( reload ) && reload > 0 ? reload : 0f,
-				Gravity: float.IsFinite( gravity ) ? gravity : 0f ) );
+				Gravity: float.IsFinite( gravity ) ? gravity : 0f,
+				Effects: effects ) );
 		}
 		return list.ToArray();
 	}
@@ -259,27 +289,62 @@ public sealed class GameMount : BaseGameMount
 	static readonly HashSet<string> PlaceableTypes =
 	[
 		"STAT", "MSTT", "FURN", "CONT", "DOOR", "ACTI", "TACT", "TERM", "LIGH", "MISC", "WEAP", "ARMO", "AMMO",
-		"BOOK", "KEYM", "ALCH", "NOTE", "IDLM", "ADDN", "TREE", "GRAS", "PWAT", "BPTD", "SCOL", "MSTT", "CHIP", "IMOD",
+		"BOOK", "KEYM", "ALCH", "NOTE", "IDLM", "ADDN", "TREE", "GRAS", "PWAT", "BPTD", "SCOL", "MSTT", "CHIP", "IMOD", "SOUN",
 	];
+
+	/// <summary>Creatures and what they need: weapons, projectiles, explosions, impacts, lights, sounds.</summary>
+	static readonly HashSet<string> CreatureTypes = ["CREA"];
+	static readonly HashSet<string> FormTypes = ["CREA", "WEAP", "PROJ", "LIGH", "EXPL", "SOUN", "IPDS", "IPCT", "ASPC"];
+
+	/// <summary>Every record creatures, weapons and sounds refer to, by global form id, with the file it came from.</summary>
+	readonly Dictionary<uint, (EsmFile File, EsmRecord Record)> forms = new();
+
+	/// <summary>Opens the masters once, in load order, and indexes the records everything else refers to.</summary>
+	void OpenMasters()
+	{
+		foreach ( var name in Masters )
+		{
+			var path = $"Data/{name}";
+			if ( !fileSystem.FileExists( path ) ) continue;
+			try
+			{
+				var master = new EsmFile( fileSystem.OpenRead( path ), name, Masters );
+				masters.Add( master );
+				foreach ( var record in master.ReadTopGroups( FormTypes ) )
+				{
+					forms[record.FormId] = (master, record);
+					if ( record.Type == "SOUN" ) AddSoundRecord( master, record );
+				}
+			}
+			catch ( Exception e )
+			{
+				Log.Warning( e, $"Couldn't read {name}" );
+			}
+		}
+	}
+
+	/// <summary>The record a field in <paramref name="file"/> refers to, with the file it lives in.</summary>
+	internal (EsmFile File, EsmRecord Record)? Form( EsmFile file, uint local ) =>
+		local != 0 && forms.TryGetValue( file.Global( local ), out var form ) ? form : null;
+
+	internal (EsmFile File, EsmRecord Record)? Form( uint global ) => forms.TryGetValue( global, out var form ) ? form : null;
 
 	/// <summary>
 	/// Every interior cell as a scene. The master files stay open: a cell's objects are only read when its scene is.
 	/// </summary>
 	void AddCells( MountContext context )
 	{
-		foreach ( var name in Masters )
+		foreach ( var master in masters )
 		{
-			var path = $"Data/{name}";
-			if ( !fileSystem.FileExists( path ) ) continue;
-
+			var name = master.Name;
 			try
 			{
-				var master = new EsmFile( fileSystem.OpenRead( path ), name, Masters );
-				masters.Add( master );
-
 				foreach ( var record in master.ReadTopGroups( PlaceableTypes ) )
 					bases[record.FormId] = new BaseForm( record.Type, record.String( "MODL" ), record.Type == "LIGH" ? record.Field( "DATA" ) : null,
-						Fade: record.Type == "LIGH" && record.Field( "FNAM" ) is { Length: >= 4 } fn && BitConverter.ToSingle( fn, 0 ) is var f && float.IsFinite( f ) && f > 0 ? f : 1f );
+						Fade: record.Type == "LIGH" && record.Field( "FNAM" ) is { Length: >= 4 } fn && BitConverter.ToSingle( fn, 0 ) is var f && float.IsFinite( f ) && f > 0 ? f : 1f,
+						// Sound sources placed as they are, and the hum or crackle an activator or light makes
+						Sound: record.Type == "SOUN" ? record.FormId
+							: record.Type is "ACTI" or "LIGH" or "TACT" && record.Field( "SNAM" ) is { Length: >= 4 } snam ? master.Global( BitConverter.ToUInt32( snam, 0 ) ) : 0 );
 
 				// A later master (a DLC) edits a cell an earlier one made: fold its changes into the one entry
 				foreach ( var cell in master.IndexInteriors() )
@@ -302,6 +367,30 @@ public sealed class GameMount : BaseGameMount
 			if ( slug.Length == 0 || !used.Add( slug ) ) slug = $"{slug}_{cell.FormId:x8}";
 			context.Add( ResourceType.Scene, $"cells/{slug}", new CellScene( cell ) );
 		}
+	}
+
+	readonly Dictionary<string, Vector3?> attachLights = new( StringComparer.OrdinalIgnoreCase );
+
+	/// <summary>
+	/// Where a lamp's light comes from inside its model: the "AttachLight" node the game hangs the light on, in game
+	/// units from the model's origin. Null when the model has none.
+	/// </summary>
+	internal Vector3? AttachLight( string model )
+	{
+		if ( string.IsNullOrWhiteSpace( model ) ) return null;
+		lock ( attachLights )
+			if ( attachLights.TryGetValue( model, out var known ) ) return known;
+
+		Vector3? offset = null;
+		var file = $"meshes\\{model.TrimStart( '\\' )}";
+		try
+		{
+			if ( files.ContainsKey( file ) && new Nif( Read( file ) ).FindNode( "AttachLight" ) is { } node ) offset = node.Translation;
+		}
+		catch ( Exception ) { }
+
+		lock ( attachLights ) attachLights[model] = offset;
+		return offset;
 	}
 
 	internal BaseForm? Base( uint formId ) => bases.TryGetValue( formId, out var form ) ? form : null;

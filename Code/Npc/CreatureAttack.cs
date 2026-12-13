@@ -2,6 +2,42 @@ using Sandbox.Npcs;
 
 namespace Fallout;
 
+/// <summary>
+/// How a weapon sounds and looks, from its records: the shot sound, the projectile's model (a laser beam, a plasma
+/// bolt, a bullet's tracer) and flight sound, the muzzle flash, the explosion, and what a hit leaves on each kind of
+/// surface. Sounds are global SOUN form ids; models are mounted paths.
+/// </summary>
+public sealed class WeaponEffects
+{
+	public uint FireSound { get; set; }
+	public string ProjectileModel { get; set; }
+	public bool Beam { get; set; }
+
+	/// <summary>The chance a bullet shows as a tracer. Shots that aren't bullets (no chance given) always show.</summary>
+	public float TracerChance { get; set; }
+
+	public uint ProjectileSound { get; set; }
+	public string MuzzleModel { get; set; }
+	public float MuzzleTime { get; set; } = 0.1f;
+
+	/// <summary>How long a beam takes to fade.</summary>
+	public float FadeTime { get; set; } = 0.2f;
+
+	public Color MuzzleLight { get; set; } = Color.White;
+	public string ExplosionModel { get; set; }
+	public uint ExplosionSound { get; set; }
+	public uint ExplosionSound2 { get; set; }
+	public Color ExplosionLight { get; set; } = new( 1f, 0.6f, 0.3f );
+
+	/// <summary>
+	/// The impact for each kind of surface, in the game's order: stone, dirt, grass, glass, metal, wood, organic,
+	/// cloth, water, hollow metal, organic bug, organic glow.
+	/// </summary>
+	public string[] ImpactModels { get; set; } = [];
+	public uint[] ImpactSounds { get; set; } = [];
+	public float ImpactTime { get; set; } = 0.5f;
+}
+
 /// <summary>One of a creature's guns, as its weapon and projectile records describe it. Distances are in inches.</summary>
 public sealed class CreatureGun
 {
@@ -50,6 +86,9 @@ public sealed class CreatureGun
 
 	/// <summary>When in the loop clip the shot is marked; kept for reference, the loop fires on the gun's own rate.</summary>
 	public float LoopFireTime { get; set; }
+
+	/// <summary>How it sounds and looks: shot sound, projectile and muzzle flash models, impacts, explosion.</summary>
+	public WeaponEffects Effects { get; set; }
 }
 
 /// <summary>
@@ -83,6 +122,7 @@ public sealed class CreatureAttack : BaseCombatWeapon
 	];
 
 	int lastMelee = -1;
+	TimeSince sinceFireSound;
 	CreatureGun gun;
 	TimeSince sinceChoseGun;
 	int shotsInClip;
@@ -228,6 +268,19 @@ public sealed class CreatureAttack : BaseCombatWeapon
 		float stray = MathF.Tan( MathF.Min( with.Spread, 30f ) * 0.5f * MathF.PI / 180f );
 		direction = (direction + Vector3.Random * stray).Normal;
 
+		var effects = with.Effects;
+		if ( effects is not null )
+		{
+			// The shot's sound, no faster than a sound can be heard apart; the muzzle flash and its light
+			if ( sinceFireSound > 0.06f )
+			{
+				GameMount.Current?.Play( effects.FireSound, muzzle );
+				sinceFireSound = 0;
+			}
+			FalloutFx.Model( effects.MuzzleModel, muzzle, direction, effects.MuzzleTime );
+			FalloutFx.Flash( muzzle, effects.MuzzleLight, 160f, effects.MuzzleTime );
+		}
+
 		if ( with.Speed <= 0f )
 		{
 			var tr = Scene.Trace.Ray( new Ray( muzzle, direction ), with.MaxRange * 1.5f )
@@ -236,8 +289,15 @@ public sealed class CreatureAttack : BaseCombatWeapon
 				.UseHitboxes()
 				.Run();
 
-			if ( tr.Hit ) ShootBullet( tr, with.Damage, 100f, Attacker, GameObject );
-			CreatureShot.Tracer( Scene, muzzle, tr.EndPosition, with.Color );
+			if ( tr.Hit )
+			{
+				ShootBullet( tr, with.Damage, 100f, Attacker, GameObject );
+				FalloutFx.Impact( effects, tr, with.Color );
+			}
+
+			// The game's beam model stretched to the hit, or a plain beam when it has none
+			if ( FalloutFx.Beam( effects?.ProjectileModel, muzzle, tr.EndPosition, effects?.FadeTime ?? 0.2f ) is null )
+				CreatureShot.Tracer( Scene, muzzle, tr.EndPosition, with.Color );
 			return;
 		}
 
@@ -270,6 +330,8 @@ public sealed class CreatureShot : Component
 
 	float damage, splashRadius, splashDamage, gravity;
 	GameObject shooter, attacker, weapon;
+	WeaponEffects effects;
+	SoundHandle flight;
 	LineRenderer line;
 	TimeUntil expires;
 	bool beam;
@@ -302,9 +364,32 @@ public sealed class CreatureShot : Component
 		shot.weapon = weapon;
 		shot.color = gun.Color;
 		shot.expires = MathF.Max( gun.MaxRange * 2f / MathF.Max( velocity.Length, 1f ), 1f );
-		shot.line = Line( go, gun.Color, 4f );
-		shot.line.VectorPoints = [from, from];
+		shot.effects = gun.Effects;
 
+		// The game's projectile model (a plasma bolt, a missile), flying nose first. Bullets only show as tracers,
+		// as often as the projectile's tracer chance; other shots always show. No model: a plain glowing streak.
+		var effects = gun.Effects;
+		bool bullet = effects is { TracerChance: > 0f };
+		bool shown = !bullet || Game.Random.Float() < effects.TracerChance;
+		if ( shown && effects?.ProjectileModel is { } path && global::Sandbox.Model.Load( path ) is { IsError: false } model )
+		{
+			var body = new GameObject( go, true, "Model" ) { NetworkMode = NetworkMode.Never };
+			body.WorldRotation = Rotation.LookAt( velocity ) * Rotation.FromYaw( -90 );
+			var renderer = body.AddComponent<ModelRenderer>();
+			renderer.Model = model;
+			renderer.RenderType = ModelRenderer.ShadowRenderType.Off;
+		}
+		else if ( shown )
+		{
+			shot.line = Line( go, gun.Color, bullet ? 1.5f : 4f );
+			shot.line.VectorPoints = [from, from];
+		}
+
+		// A missile's hiss, a bullet's whiz, carried with it
+		if ( effects is not null && effects.ProjectileSound != 0 )
+			shot.flight = GameMount.Current?.Play( effects.ProjectileSound, go ) ?? default;
+
+		if ( bullet ) return;
 		var light = go.AddComponent<PointLight>();
 		light.LightColor = gun.Color * 2f;
 		light.Radius = 96f;
@@ -355,12 +440,17 @@ public sealed class CreatureShot : Component
 		if ( tr.Hit )
 		{
 			BaseCombatWeapon.ShootBullet( tr, damage, 200f, attacker, weapon );
+			FalloutFx.Impact( effects, tr, color );
 			if ( splashRadius > 0f ) Burst( tr.HitPosition + tr.Normal * 2f, tr.GameObject );
+			if ( effects?.ExplosionModel is not null || effects?.ExplosionSound is > 0 ) FalloutFx.Explosion( effects, tr.HitPosition + tr.Normal * 4f, tr.Normal, splashRadius );
 			GameObject.Destroy();
 			return;
 		}
 
 		WorldPosition = to;
+		// The model turns with the shot as it arcs
+		var nose = GameObject.Children.FirstOrDefault();
+		if ( nose.IsValid() && !velocity.IsNearZeroLength ) nose.WorldRotation = Rotation.LookAt( velocity ) * Rotation.FromYaw( -90 );
 		if ( line.IsValid() ) line.VectorPoints = [to - velocity.Normal * 24f, to];
 	}
 
@@ -382,6 +472,12 @@ public sealed class CreatureShot : Component
 			damageable.OnDamage( info );
 		}
 
-		CreatureShot.Tracer( Scene, at, at + Vector3.Up * 4f, color );
+		if ( effects is null ) CreatureShot.Tracer( Scene, at, at + Vector3.Up * 4f, color );
+	}
+
+	protected override void OnDestroy()
+	{
+		// Its flight sound stops where it hit
+		if ( flight.IsValid() ) flight.Stop( 0.1f );
 	}
 }

@@ -45,6 +45,28 @@ public sealed class CreatureNpc : BaseCombatNpc
 	/// <summary>Further than this from what scared it, a fleeing creature stops and recovers.</summary>
 	[Property, Group( "Behaviour" )] public float SafeDistance { get; set; } = 1500f;
 
+	// The creature's sounds by what it's doing, as global SOUN form ids; one is picked at random
+	[Property, Group( "Sounds" )] public List<uint> LeftFootSounds { get; set; } = [];
+	[Property, Group( "Sounds" )] public List<uint> RightFootSounds { get; set; } = [];
+	[Property, Group( "Sounds" )] public List<uint> IdleSounds { get; set; } = [];
+	[Property, Group( "Sounds" )] public List<uint> AwareSounds { get; set; } = [];
+	[Property, Group( "Sounds" )] public List<uint> AttackSounds { get; set; } = [];
+	[Property, Group( "Sounds" )] public List<uint> HitSounds { get; set; } = [];
+	[Property, Group( "Sounds" )] public List<uint> DeathSounds { get; set; } = [];
+
+	/// <summary>
+	/// Moments in the animations that make a sound, as "motion|seconds|what": what is a SOUN form id the animation
+	/// names ("Sound: ..."), or L / R for a left or right footstep.
+	/// </summary>
+	[Property, Group( "Sounds" )] public List<string> MotionKeys { get; set; } = [];
+
+	Dictionary<string, List<(float Time, string What)>> keys;
+	string keyedMotion;
+	float keyedTime;
+	TimeUntil nextIdleSound;
+	TimeSince sinceAware = 60f, sinceHitSound = 60f;
+	bool wasFighting;
+
 	TimeUntil recoiling;
 	TimeUntil attacking;
 	TimeUntil striking;
@@ -92,6 +114,12 @@ public sealed class CreatureNpc : BaseCombatNpc
 		if ( damage.Instigator.IsValid() ) threat = damage.Instigator;
 		base.OnDamaged( damage );
 
+		if ( Health >= 1 && sinceHitSound > 0.4f )
+		{
+			PlayOne( HitSounds );
+			sinceHitSound = 0;
+		}
+
 		// Flinch, unless it's in the middle of a swing
 		if ( Health >= 1 && attacking <= 0 && !string.IsNullOrEmpty( RecoilMotion ) && Game.Random.Float() < 0.5f )
 		{
@@ -113,6 +141,9 @@ public sealed class CreatureNpc : BaseCombatNpc
 		strikePending = true;
 		recoiling = 0;
 		Restart( motion, looping: false );
+
+		// The attack's own cry, unless the animation names the sound it makes itself
+		if ( !HasSoundKeys( motion ) ) PlayOne( AttackSounds );
 	}
 
 	/// <summary>
@@ -145,6 +176,8 @@ public sealed class CreatureNpc : BaseCombatNpc
 
 		if ( !Renderer.IsValid() || Renderer.UseAnimGraph ) return;
 
+		UpdateSounds();
+
 		var speed = Animation.IsValid() ? Animation.MoveVelocity.WithZ( 0 ).Length : 0f;
 
 		string motion;
@@ -159,6 +192,72 @@ public sealed class CreatureNpc : BaseCombatNpc
 		if ( string.IsNullOrEmpty( motion ) || Renderer.Sequence.Name == motion ) return;
 		Renderer.Sequence.Name = motion;
 		Renderer.Sequence.Looping = looping;
+	}
+
+	protected override void OnDeath( IDamageable.DeathEvent death )
+	{
+		if ( GameMount.Current is { } mount && DeathSounds.Count > 0 ) mount.Play( Game.Random.FromList( DeathSounds ), WorldPosition );
+		base.OnDeath( death );
+	}
+
+	/// <summary>Plays one of a list of sounds on the creature.</summary>
+	void PlayOne( List<uint> sounds )
+	{
+		if ( sounds is { Count: > 0 } && GameMount.Current is { } mount ) mount.Play( Game.Random.FromList( sounds ), GameObject );
+	}
+
+	bool HasSoundKeys( string motion ) => Keys().TryGetValue( motion ?? "", out var list ) && list.Any( k => k.What is not ("L" or "R") );
+
+	Dictionary<string, List<(float Time, string What)>> Keys()
+	{
+		if ( keys is not null ) return keys;
+		keys = new( StringComparer.OrdinalIgnoreCase );
+		foreach ( var entry in MotionKeys )
+		{
+			var parts = entry.Split( '|' );
+			if ( parts.Length != 3 || !float.TryParse( parts[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var time ) ) continue;
+			if ( !keys.TryGetValue( parts[0], out var list ) ) keys[parts[0]] = list = new();
+			list.Add( (time, parts[2]) );
+		}
+		return keys;
+	}
+
+	/// <summary>
+	/// Sounds from the animation as it passes its keys (footsteps, a bite's snap), a cry when it starts a fight, and
+	/// now and then an idle sound while nothing's going on.
+	/// </summary>
+	void UpdateSounds()
+	{
+		var motion = Renderer.Sequence.Name;
+		float time = Renderer.Sequence.Time;
+		if ( motion != keyedMotion ) { keyedMotion = motion; keyedTime = -0.001f; }
+		if ( motion is not null && Keys().TryGetValue( motion, out var list ) )
+		{
+			bool wrapped = time < keyedTime;
+			foreach ( var (at, what) in list )
+			{
+				bool passed = wrapped ? at > keyedTime || at <= time : at > keyedTime && at <= time;
+				if ( !passed ) continue;
+				if ( what == "L" ) PlayOne( LeftFootSounds );
+				else if ( what == "R" ) PlayOne( RightFootSounds.Count > 0 ? RightFootSounds : LeftFootSounds );
+				else if ( uint.TryParse( what, out var id ) ) GameMount.Current?.Play( id, GameObject );
+			}
+		}
+		keyedTime = time;
+
+		bool fighting = ActiveSchedule is { Priority: >= SchedulePriorities.Combat };
+		if ( fighting && !wasFighting && sinceAware > 15f )
+		{
+			PlayOne( AwareSounds );
+			sinceAware = 0;
+		}
+		wasFighting = fighting;
+
+		if ( !fighting && nextIdleSound )
+		{
+			if ( IdleSounds.Count > 0 && Game.Random.Float() < 0.5f ) PlayOne( IdleSounds );
+			nextIdleSound = Game.Random.Float( 6f, 15f );
+		}
 	}
 
 	protected override GameObject CreateRagdoll()

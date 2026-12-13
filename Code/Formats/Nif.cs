@@ -143,6 +143,22 @@ sealed class Nif
 		or "BSValueNode" or "BSBlastNode" or "BSDamageStage" or "BSDebrisNode" or "NiBillboardNode" or "NiSwitchNode"
 		or "NiLODNode" or "BSMasterParticleSystem" or "NiBSAnimationNode" or "NiBSParticleNode" or "BSTreeNode" or "RootCollisionNode";
 
+	/// <summary>Where the first node with this name sits in the model (e.g. a lamp's "AttachLight"), or null if it has none.</summary>
+	public Placement? FindNode( string name )
+	{
+		Placement? found = null;
+		void Visit( int block, Placement parent, int depth )
+		{
+			if ( found is not null || depth > 64 || !IsNode( TypeOf( block ) ) ) return;
+			var o = ReadObject( block, out _, out _ );
+			var placement = parent.Then( o.Local );
+			if ( string.Equals( o.Name, name, StringComparison.OrdinalIgnoreCase ) ) { found = placement; return; }
+			foreach ( int child in o.Children ) Visit( child, placement, depth + 1 );
+		}
+		try { Visit( 0, Placement.Identity, 0 ); } catch ( Exception ) { }
+		return found;
+	}
+
 	public static bool IsShape( string type ) => type is "NiTriShape" or "NiTriStrips" or "BSSegmentedTriShape";
 
 	/// <summary>Read a node (children follow its object fields) or a shape (its data and skin follow).</summary>

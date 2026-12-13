@@ -15,7 +15,8 @@ internal sealed class CellScene( CellEntry cell ) : SceneLoader<GameMount>
 	const uint CocMarkerHeading = 0x32, XMarkerHeading = 0x34;
 
 	// LIGH flags
-	const uint LightNegative = 0x4, LightOffByDefault = 0x20, LightSpot = 0x200;
+	const uint LightNegative = 0x4, LightFlicker = 0x8, LightOffByDefault = 0x20, LightFlickerSlow = 0x40, LightPulse = 0x80,
+		LightPulseSlow = 0x100, LightSpot = 0x200;
 
 	/// <summary>
 	/// Only this many of the strongest lights cast shadows, to keep busy rooms fast. Lights that belong to a model
@@ -26,7 +27,7 @@ internal sealed class CellScene( CellEntry cell ) : SceneLoader<GameMount>
 	protected override void BuildScene()
 	{
 		var placed = cell.File.ReadPlaced( cell );
-		var lights = new List<(Placed Where, float Radius, Color Colour, bool Spot, float Cone, bool HasModel)>();
+		var lights = new List<(Placed Where, float Radius, Color Colour, bool Spot, float Cone, bool HasModel, uint Flags, Vector3 Offset)>();
 		(Vector3 Position, float Yaw)? coc = null, heading = null, loadDoor = null, door = null;
 		BBox? bounds = null;
 
@@ -40,6 +41,14 @@ internal sealed class CellScene( CellEntry cell ) : SceneLoader<GameMount>
 			}
 
 			if ( Host.Base( item.Base ) is not { } form ) continue;
+
+			// Ambient sound markers, and the hum a machine or a light makes
+			if ( form.Sound != 0 )
+			{
+				var sound = new GameObject( true, $"Sound {form.Sound:x8}" );
+				sound.WorldPosition = GameMount.ToEngine( item.Position );
+				sound.AddComponent<CellSound>().Sound = form.Sound;
+			}
 
 			if ( form.Type == "DOOR" )
 			{
@@ -60,7 +69,7 @@ internal sealed class CellScene( CellEntry cell ) : SceneLoader<GameMount>
 					bool hasModel = !string.IsNullOrWhiteSpace( form.Model );
 					// Black lights add nothing; some are placeholders the game's scripts recolour
 					if ( data[8] + data[9] + data[10] > 0 )
-						lights.Add( (item, radius, colour, (flags & LightSpot) != 0, cone, hasModel) );
+						lights.Add( (item, radius, colour, (flags & LightSpot) != 0, cone, hasModel, flags, hasModel ? Host.AttachLight( form.Model ) ?? Vector3.Zero : Vector3.Zero) );
 				}
 			}
 
@@ -83,11 +92,12 @@ internal sealed class CellScene( CellEntry cell ) : SceneLoader<GameMount>
 		}
 
 		int shadowed = 0;
-		foreach ( var (where, radius, colour, spot, cone, hasModel) in lights.OrderByDescending( l => (l.HasModel ? 0 : 1, l.Radius) ) )
+		foreach ( var (where, radius, colour, spot, cone, hasModel, flags, offset) in lights.OrderByDescending( l => (l.HasModel ? 0 : 1, l.Radius) ) )
 		{
 			var go = new GameObject( true, spot ? "Spot light" : "Light" );
-			go.WorldPosition = GameMount.ToEngine( where.Position );
 			go.WorldRotation = Orientation( where.Angles );
+			// A lamp shines from its bulb: the model's AttachLight node, turned and scaled with the lamp
+			go.WorldPosition = GameMount.ToEngine( where.Position ) + go.WorldRotation * GameMount.ToEngine( offset * where.Scale );
 
 			Light light;
 			if ( spot )
@@ -110,9 +120,18 @@ internal sealed class CellScene( CellEntry cell ) : SceneLoader<GameMount>
 
 			// The game's lights don't scatter into the air. Dozens of them doing so turns a lit hall into white haze.
 			light.FogMode = Light.FogInfluence.Disabled;
+
+			// Fires flicker, failing lamps pulse
+			if ( (flags & (LightFlicker | LightFlickerSlow | LightPulse | LightPulseSlow)) != 0 )
+			{
+				var flicker = go.AddComponent<LightFlicker>();
+				flicker.Pulse = (flags & (LightPulse | LightPulseSlow)) != 0;
+				flicker.Slow = (flags & (LightFlickerSlow | LightPulseSlow)) != 0;
+			}
 		}
 
 		AddCellLighting();
+		AddRoomTone( bounds );
 
 		AddSpawn( coc, loadDoor, heading, door, bounds );
 	}
@@ -146,6 +165,17 @@ internal sealed class CellScene( CellEntry cell ) : SceneLoader<GameMount>
 
 	/// <summary>The game's forward is local +Y, so its z angle (clockwise, radians) is an engine yaw of 90° minus it.</summary>
 	static Rotation Heading( float z ) => Rotation.FromYaw( 90f - z.RadianToDegree() );
+
+	/// <summary>The cell's room tone: the looping background its acoustic space (ASPC) names, from the middle of the cell.</summary>
+	void AddRoomTone( BBox? bounds )
+	{
+		if ( cell.AcousticSpace == 0 || Host.Form( cell.AcousticSpace ) is not { Record.Type: "ASPC" } space ) return;
+		if ( space.Record.Field( "SNAM" ) is not { Length: >= 4 } snam ) return;
+
+		var tone = new GameObject( true, "Room tone" );
+		tone.WorldPosition = bounds?.Center ?? Vector3.Zero;
+		tone.AddComponent<CellSound>().Sound = space.File.Global( BinaryPrimitives.ReadUInt32LittleEndian( snam ) );
+	}
 
 	/// <summary>The cell's ambient colour and its soft directional fill, over a black background.</summary>
 	void AddCellLighting()

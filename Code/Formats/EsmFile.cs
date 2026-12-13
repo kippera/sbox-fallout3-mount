@@ -15,6 +15,9 @@ sealed class CellEntry
 	public string EditorId;
 	public string Name;
 	public byte[] Lighting;
+
+	/// <summary>The cell's acoustic space (ASPC), whose looping room tone plays throughout it; 0 for none.</summary>
+	public uint AcousticSpace;
 	public EsmFile File;
 	public long ChildrenOffset;
 	public long ChildrenSize;
@@ -34,6 +37,7 @@ sealed class CellEntry
 		if ( newer.EditorId is not null ) EditorId = newer.EditorId;
 		if ( newer.Name is not null ) Name = newer.Name;
 		if ( newer.Lighting is not null ) Lighting = newer.Lighting;
+		if ( newer.AcousticSpace != 0 ) AcousticSpace = newer.AcousticSpace;
 		if ( !newer.HasChildren ) return;
 		File = newer.File;
 		ChildrenOffset = newer.ChildrenOffset;
@@ -233,6 +237,7 @@ sealed class EsmFile : IDisposable
 						EditorId = record.String( "EDID" ),
 						Name = record.String( "FULL" ),
 						Lighting = record.Field( "XCLL" ),
+						AcousticSpace = record.Field( "XCAS" ) is { Length: >= 4 } xcas ? Global( BinaryPrimitives.ReadUInt32LittleEndian( xcas ) ) : 0,
 						File = this,
 					};
 					cells.Add( last );
