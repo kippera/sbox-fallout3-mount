@@ -50,9 +50,14 @@ internal sealed class CreaturePrefab( string modelPath, string skeleton, float s
 			var go = new GameObject( true, title ) { NetworkMode = NetworkMode.Object };
 
 			// The model faces the game's forward (+Y); the body is turned so that's the NPC's forward
+			// The hull stands on the ground at the creature's feet. Some bodies carry stray geometry below the
+			// feet, and hovering robots sit above them, so the model's bounds can't say where the floor is.
+			float height = Math.Clamp( bounds.Maxs.z, 12f, 160f );
+			float length = Math.Clamp( bounds.Size.y * 0.8f, 12f, 160f );
+			float width = Math.Clamp( bounds.Size.x * 0.8f, 12f, 120f );
 			var hull = go.AddComponent<BoxCollider>();
-			hull.Center = new Vector3( bounds.Center.y, -bounds.Center.x, bounds.Center.z );
-			hull.Scale = new Vector3( bounds.Size.y, bounds.Size.x, bounds.Size.z ) * 0.9f;
+			hull.Center = Vector3.Up * (height * 0.5f);
+			hull.Scale = new Vector3( length, width, height );
 
 			var body = go.AddComponent<Rigidbody>();
 			body.Locking = new() { Pitch = true, Roll = true };
@@ -61,7 +66,7 @@ internal sealed class CreaturePrefab( string modelPath, string skeleton, float s
 
 			float across = MathF.Min( bounds.Size.x, bounds.Size.y );
 			var agent = go.AddComponent<NavMeshAgent>();
-			agent.Height = Math.Clamp( bounds.Maxs.z, 16f, 96f );
+			agent.Height = Math.Clamp( height, 16f, 96f );
 			agent.Radius = Math.Clamp( across * 0.5f, 8f, 32f );
 			agent.MaxSpeed = runSpeed;
 			agent.UpdateRotation = false;

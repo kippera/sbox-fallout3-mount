@@ -66,6 +66,8 @@ internal sealed class CreatureLoader( string skeleton, string[] parts, float siz
 		var folder = skeleton[..Math.Max( skeleton.LastIndexOf( '\\' ), 0 )];
 		foreach ( var part in parts )
 		{
+			// Effects (a robot's jet flame) are animated cards the game draws specially; left out for now
+			if ( part.StartsWith( "fx", StringComparison.OrdinalIgnoreCase ) ) continue;
 			var file = $"{folder}\\{part}";
 			if ( !Host.Exists( file ) ) continue;
 			AddPart( builder, new Nif( Host.Read( file ) ), bones, byName, ref bounds );
