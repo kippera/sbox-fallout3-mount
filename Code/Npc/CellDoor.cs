@@ -26,6 +26,10 @@ public sealed class CellDoor : Component, Component.IPressable
 	/// <summary>The animated door, for doors that open in place.</summary>
 	[Property] public SkinnedModelRenderer Renderer { get; set; }
 
+	/// <summary>The door's collision shut and open (an animated door's two collision models); swapped as it swings.</summary>
+	[Property] public string ClosedCollision { get; set; }
+	[Property] public string OpenCollision { get; set; }
+
 	bool open;
 
 	/// <summary>
@@ -87,7 +91,10 @@ public sealed class CellDoor : Component, Component.IPressable
 			Renderer.Sequence.Time = 0;
 		}
 
-		foreach ( var collider in GetComponents<Collider>() ) collider.Enabled = !opening;
+		// The collision follows the leaf: the doorway clears, and the open door can still be used to shut it
+		var path = opening ? OpenCollision : ClosedCollision;
+		if ( !string.IsNullOrEmpty( path ) && GetComponent<ModelCollider>() is { } collider && Model.Load( path ) is { IsError: false } shape )
+			collider.Model = shape;
 	}
 
 	/// <summary>Loads the cell on the other side, to arrive where the game would put the player.</summary>

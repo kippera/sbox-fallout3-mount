@@ -7,7 +7,9 @@ namespace Fallout;
 /// animations the model carries in its own controller manager ("Open", "Close") baked in. Collision is the closed
 /// door; the door component turns it off while the door stands open.
 /// </summary>
-internal sealed class DoorLoader( string file ) : ResourceLoader<GameMount>
+/// <param name="openPose">Build only the door's collision, as it stands at the end of its Open animation: the door
+/// swaps to it while open, so the doorway is clear and the open leaf can still be used to close it.</param>
+internal sealed class DoorLoader( string file, bool openPose = false ) : ResourceLoader<GameMount>
 {
 	struct Vertex
 	{
@@ -61,22 +63,70 @@ internal sealed class DoorLoader( string file ) : ResourceLoader<GameMount>
 		Visit( 0, -1, Nif.Placement.Identity, 0 );
 		if ( names.Count == 0 || shapes.Count == 0 ) throw new InvalidDataException( $"{file} has nothing to draw" );
 
+		// Read every shape first: their bounds give each bone the corners it needs (see below)
+		var read = new List<(Nif.AvObject Object, int Bone, Nif.Placement Local, Nif.Geometry Geometry, Nif.Surface Surface)>();
+		foreach ( var (o, dataBlock, bone, local) in shapes )
+		{
+			var geometry = nif.ReadGeometry( dataBlock );
+			if ( geometry is null || geometry.Triangles.Count == 0 ) continue;
+			read.Add( (o, bone, local, geometry, nif.ReadSurface( o.Properties )) );
+		}
+
+		var bindModel = binds.Select( BoneTransform ).ToArray();
+		var sequences = NifAnimation.ReadAll( nif ).Where( q => !string.IsNullOrEmpty( q.Name ) && q.Tracks.Count > 0 ).ToList();
+
+		// Each node's place under its parent at a moment of an animation (its rest place where the animation leaves it)
+		var rest = locals.Select( LocalTransform ).ToArray();
+		Transform[] Locals( Sequence sequence, float time )
+		{
+			var frame = rest.ToArray();
+			if ( sequence is null ) return frame;
+			for ( int b = 0; b < names.Count; b++ )
+			{
+				if ( !sequence.Tracks.TryGetValue( names[b], out var track ) ) continue;
+				var (position, rotation) = track.Sample( time );
+				if ( position is { } p ) frame[b] = frame[b].WithPosition( GameMount.ToEngine( p ) );
+				if ( rotation is { } q ) frame[b] = frame[b].WithRotation( new Rotation( q.X, q.Y, q.Z, q.W ) );
+			}
+			return frame;
+		}
+
+		if ( openPose ) return OpenCollision( nif, read, binds, parents, bindModel, sequences, Locals );
+
 		var builder = Model.Builder.WithName( Path );
 		for ( int i = 0; i < names.Count; i++ )
+			builder.AddBone( names[i], bindModel[i].Position, bindModel[i].Rotation, parents[i] >= 0 ? names[parents[i]] : null );
+
+		// A skinned model is culled by where its bones are, and a door leaf's bone is its hinge: from close up, with
+		// the hinge out of view, the whole door vanished. So each bone also carries bones at the corners of what it
+		// moves, which swing with it and keep the leaf inside the bounds
+		var boneBounds = new Dictionary<int, BBox>();
+		foreach ( var (o, bone, local, geometry, surface) in read )
 		{
-			var t = BoneTransform( binds[i] );
-			builder.AddBone( names[i], t.Position, t.Rotation, parents[i] >= 0 ? names[parents[i]] : null );
+			var place = binds[bone].Then( local );
+			foreach ( var v in geometry.Vertices )
+			{
+				var point = GameMount.ToEngine( place.Apply( v ) );
+				boneBounds[bone] = boneBounds.TryGetValue( bone, out var known ) ? known.AddPoint( point ) : new BBox( point, point );
+			}
+		}
+		var corners = new List<(int Parent, Transform Local)>();
+		foreach ( var (bone, box) in boneBounds )
+		{
+			for ( int k = 0; k < 8; k++ )
+			{
+				var corner = new Vector3( (k & 1) == 0 ? box.Mins.x : box.Maxs.x, (k & 2) == 0 ? box.Mins.y : box.Maxs.y, (k & 4) == 0 ? box.Mins.z : box.Maxs.z );
+				var at = new Transform( corner, bindModel[bone].Rotation );
+				builder.AddBone( $"{names[bone]}#corner{k}", at.Position, at.Rotation, names[bone] );
+				corners.Add( (bone, bindModel[bone].ToLocal( at )) );
+			}
 		}
 
 		var bounds = new BBox { Mins = float.MaxValue, Maxs = float.MinValue };
 		var points = new List<Vector3>();
 		var pointIndices = new List<int>();
-		foreach ( var (o, dataBlock, bone, local) in shapes )
+		foreach ( var (o, bone, local, geometry, surface) in read )
 		{
-			var geometry = nif.ReadGeometry( dataBlock );
-			if ( geometry is null || geometry.Triangles.Count == 0 ) continue;
-
-			var surface = nif.ReadSurface( o.Properties );
 			var place = binds[bone].Then( local );
 			bool solid = GameMount.BlendMode( surface ) == 0;
 
@@ -126,38 +176,60 @@ internal sealed class DoorLoader( string file ) : ResourceLoader<GameMount>
 			builder.AddCollisionMesh( points, pointIndices );
 		}
 
-		// The model's own animations: each frame, every bone at its rest place unless the sequence moves it
-		var rest = locals.Select( LocalTransform ).ToArray();
-		var frame = new Transform[names.Count];
-		foreach ( var sequence in NifAnimation.ReadAll( nif ) )
+		// The model's own animations: each frame, every bone at its rest place unless the sequence moves it; the
+		// corner bones ride along unchanged
+		var frame = new Transform[names.Count + corners.Count];
+		for ( int c = 0; c < corners.Count; c++ ) frame[names.Count + c] = corners[c].Local;
+		foreach ( var sequence in sequences )
 		{
-			if ( string.IsNullOrEmpty( sequence.Name ) || sequence.Tracks.Count == 0 ) continue;
 			float length = MathF.Max( sequence.Stop - sequence.Start, 0f );
 			int frames = Math.Max( 2, (int)MathF.Round( length * FrameRate ) + 1 );
-			var tracks = names.Select( n => sequence.Tracks.TryGetValue( n, out var t ) ? t : null ).ToArray();
-
 			var clip = builder.AddAnimation( sequence.Name.ToLowerInvariant(), FrameRate ).WithLooping( false );
 			for ( int f = 0; f < frames; f++ )
 			{
-				float time = sequence.Start + length * f / (frames - 1);
-				for ( int b = 0; b < names.Count; b++ )
-				{
-					frame[b] = rest[b];
-					if ( tracks[b] is not { } track ) continue;
-					var (position, rotation) = track.Sample( time );
-					if ( position is { } p ) frame[b] = frame[b].WithPosition( GameMount.ToEngine( p ) );
-					if ( rotation is { } q ) frame[b] = frame[b].WithRotation( new Rotation( q.X, q.Y, q.Z, q.W ) );
-				}
+				var nodes = Locals( sequence, sequence.Start + length * f / (frames - 1) );
+				Array.Copy( nodes, frame, nodes.Length );
 				clip.AddFrame( frame );
 			}
 		}
 
-		// An open door swings out past the closed door's bounds: draw it wherever the leaf can reach, so it isn't
-		// culled when seen up close
 		if ( bounds.Mins.x <= bounds.Maxs.x )
 		{
 			float reach = MathF.Max( bounds.Size.x, MathF.Max( bounds.Size.y, bounds.Size.z ) );
 			builder.WithViewBounds( new BBox( bounds.Center - reach, bounds.Center + reach ) );
+		}
+		return builder.Create();
+	}
+
+	/// <summary>
+	/// The door's collision where the end of its Open animation leaves it: every solid point carried from its bone's
+	/// rest place to that bone's open place.
+	/// </summary>
+	Model OpenCollision( Nif nif, List<(Nif.AvObject Object, int Bone, Nif.Placement Local, Nif.Geometry Geometry, Nif.Surface Surface)> read,
+		List<Nif.Placement> binds, List<int> parents, Transform[] bindModel, List<Sequence> sequences, Func<Sequence, float, Transform[]> locals )
+	{
+		var open = sequences.FirstOrDefault( q => q.Name.Equals( "open", StringComparison.OrdinalIgnoreCase ) );
+		var pose = locals( open, open?.Stop ?? 0f );
+		var model = new Transform[pose.Length];
+		for ( int b = 0; b < pose.Length; b++ ) model[b] = parents[b] >= 0 ? model[parents[b]].ToWorld( pose[b] ) : pose[b];
+
+		var points = new List<Vector3>();
+		var indices = new List<int>();
+		foreach ( var (o, bone, local, geometry, surface) in read )
+		{
+			if ( GameMount.BlendMode( surface ) != 0 ) continue;
+			var place = binds[bone].Then( local );
+			int first = points.Count;
+			foreach ( var v in geometry.Vertices )
+				points.Add( model[bone].PointToWorld( bindModel[bone].PointToLocal( GameMount.ToEngine( place.Apply( v ) ) ) ) );
+			foreach ( var (a, b, c) in geometry.Triangles ) { indices.Add( first + a ); indices.Add( first + b ); indices.Add( first + c ); }
+		}
+
+		var builder = Model.Builder.WithName( Path );
+		if ( points.Count > 0 )
+		{
+			if ( nif.HavokMaterial() is { } havok ) builder.WithSurface( GameMount.SurfaceName( havok ) );
+			builder.AddCollisionMesh( points, indices );
 		}
 		return builder.Create();
 	}

@@ -104,6 +104,8 @@ internal static class Placement
 			renderer.Model = model;
 			renderer.UseAnimGraph = false;
 			door.Renderer = renderer;
+			door.ClosedCollision = animatedPath;
+			door.OpenCollision = animatedPath.Replace( "/door.vmdl", "/door_open.vmdl" );
 		}
 		else
 		{
