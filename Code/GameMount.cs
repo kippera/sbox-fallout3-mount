@@ -70,6 +70,7 @@ public sealed partial class GameMount : BaseGameMount
 		persistent.Clear();
 		doorIndex = null;
 		lock ( animatedDoors ) animatedDoors.Clear();
+		lock ( propKinds ) propKinds.Clear();
 		lock ( attachLights ) attachLights.Clear();
 		forms.Clear();
 		ClearSounds();
@@ -293,7 +294,9 @@ public sealed partial class GameMount : BaseGameMount
 			weapon.String( "EDID" ) ?? $"{weapon.FormId:x8}",
 			(int)BitConverter.ToUInt32( dnam, 0 ),
 			BitConverter.ToInt16( stats, 12 ),
-			BitConverter.ToSingle( dnam, 64 ),
+			// Shots a second: "attack shots/sec" (DNAM 88) is the real rate for every gun; the older fire rate (64)
+			// reads 1 for nearly every semi-automatic
+			dnam.Length >= 92 && BitConverter.ToSingle( dnam, 88 ) is var shots && float.IsFinite( shots ) && shots > 0 ? shots : BitConverter.ToSingle( dnam, 64 ),
 			stats[14],
 			BitConverter.ToSingle( dnam, 44 ) * Scale,
 			BitConverter.ToSingle( dnam, 48 ) * Scale,
@@ -799,6 +802,51 @@ public sealed partial class GameMount : BaseGameMount
 		if ( form.Tree is not { } tree || tree.Seeds.Length == 0 ) return null;
 		int seed = tree.Seeds[(int)(placedId % (uint)tree.Seeds.Length)];
 		return $"mount://{Ident}/trees/{Slug( tree.EditorId )}.vmdl/seed_{seed}.vmdl";
+	}
+
+	/// <summary>How a placed model behaves: standing still, one body that falls and rolls, or a jointed ragdoll.</summary>
+	internal enum PropKind { Static, Dynamic, Ragdoll }
+
+	readonly Dictionary<string, PropKind> propKinds = new( StringComparer.OrdinalIgnoreCase );
+
+	/// <summary>
+	/// The mounted model for a placed object and how it behaves, from the game's own physics: clutter the game
+	/// simulates falls and settles, lying skeletons and corpses drop as ragdolls, everything else stands still with
+	/// exact collision.
+	/// </summary>
+	internal (string Path, PropKind Kind)? PlacedModel( string model )
+	{
+		if ( StaticModelPath( model ) is not { } staticPath ) return null;
+		var file = $"meshes\\{model.Replace( '/', '\\' ).TrimStart( '\\' )}";
+
+		PropKind kind;
+		lock ( propKinds )
+		{
+			if ( !propKinds.TryGetValue( file, out kind ) )
+			{
+				int bodies = 0;
+				bool jointed = false;
+				try
+				{
+					var nif = new Nif( Read( file ) );
+					bodies = nif.DynamicBodies();
+					jointed = nif.Blocks.Any( b => b.Type.EndsWith( "Constraint", StringComparison.Ordinal ) );
+				}
+				catch ( Exception ) { }
+
+				// A ragdoll is bodies held together by joints (a skeleton); several loose bodies (a minigun's parts) fall as one
+				kind = bodies == 0 ? PropKind.Static : bodies > 1 && jointed ? PropKind.Ragdoll : PropKind.Dynamic;
+				propKinds[file] = kind;
+			}
+		}
+
+		var plain = $"mount://{Ident}/{MountPath( file )}.vmdl";
+		return kind switch
+		{
+			PropKind.Dynamic => (plain, kind),
+			PropKind.Ragdoll => ($"{plain}/ragdoll.vmdl", kind),
+			_ => (staticPath, kind),
+		};
 	}
 
 	internal BaseForm? Base( uint formId ) => bases.TryGetValue( formId, out var form ) ? form : null;

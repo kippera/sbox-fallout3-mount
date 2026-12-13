@@ -37,10 +37,9 @@ internal sealed class WeaponPrefab( WeaponStats stats, string prefix, string rig
 			weapon.WorldModelPath = worldModel;
 			weapon.HoldType = HoldFor( prefix );
 
-			// Fire rate: the record's for automatics; a single-shot gun waits for its fire animation
-			float interval = 1f / MathF.Max( stats.Rate, 0.5f );
+			// Fire rate: the record's shots a second, held down for automatics, a click each for the rest
 			weapon.PrimaryAutomatic = stats.Automatic;
-			weapon.PrimaryDelay = stats.Automatic ? MathF.Max( interval, 0.04f ) : MathF.Max( interval, Length( "fire" ) * 0.8f );
+			weapon.PrimaryDelay = Math.Clamp( 1f / MathF.Max( stats.Rate, 0.1f ), 0.04f, 4f );
 
 			// Ammo: the record's clip, from a bottomless reserve; the reload takes as long as the game's animation
 			weapon.UsesAmmo = true;

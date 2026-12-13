@@ -19,6 +19,25 @@ sealed class Sequence
 	/// <summary>Moments marked in the animation, such as "Hit" when an attack lands, in the sequence's own time.</summary>
 	public List<(float Time, string Text)> TextKeys = new();
 
+	/// <summary>
+	/// Nodes the animation shows or hides (NiVisController), as on/off keys in the sequence's time. A gun's reload
+	/// props, like the BB gun's carton, are hidden this way outside the reload.
+	/// </summary>
+	public Dictionary<string, List<(float Time, bool Visible)>> Visibility = new( StringComparer.OrdinalIgnoreCase );
+
+	/// <summary>Whether a node is shown at <paramref name="time"/>, or null if this animation doesn't say.</summary>
+	public bool? VisibleAt( string node, float time )
+	{
+		if ( !Visibility.TryGetValue( node, out var keys ) || keys.Count == 0 ) return null;
+		bool visible = keys[0].Visible;
+		foreach ( var (at, value) in keys )
+		{
+			if ( at > time + 0.0001f ) break;
+			visible = value;
+		}
+		return visible;
+	}
+
 	/// <summary>When the first key with this text comes, in seconds from the start, if there is one.</summary>
 	public float? KeyTime( string text )
 	{
@@ -226,14 +245,19 @@ static class NifAnimation
 			if ( count < 0 || count > 4096 ) return null;
 
 			var controlled = new List<(string Node, int Interpolator)>();
+			var shown = new List<(string Node, int Interpolator)>();
 			for ( int i = 0; i < count; i++ )
 			{
 				int interpolator = r.Int();
 				r.Int(); // controller
 				r.Byte(); // priority
 				string node = nif.String( r.Int() );
-				r.Skip( 16 ); // property type, controller type, controller id, interpolator id
-				if ( node is not null ) controlled.Add( (node, interpolator) );
+				r.Int(); // property type
+				string controllerType = nif.String( r.Int() );
+				r.Skip( 8 ); // controller id, interpolator id
+				if ( node is null ) continue;
+				if ( controllerType == "NiVisController" ) shown.Add( (node, interpolator) );
+				else controlled.Add( (node, interpolator) );
 			}
 
 			r.Float(); // weight
@@ -244,6 +268,9 @@ static class NifAnimation
 			sequence.Stop = r.Float();
 			r.Int(); // manager
 			sequence.AccumRoot = nif.String( r.Int() );
+
+			foreach ( var (node, interpolator) in shown )
+				if ( ReadVisibility( nif, interpolator ) is { Count: > 0 } keys ) sequence.Visibility[node] = keys;
 
 			foreach ( var (node, interpolator) in controlled )
 				if ( ReadTrack( nif, interpolator ) is { } track ) sequence.Tracks[node] = track;
@@ -263,6 +290,34 @@ static class NifAnimation
 			return sequence;
 		}
 		return null;
+	}
+
+	/// <summary>
+	/// A visibility track: NiBoolInterpolator holds a constant (byte 0) and its NiBoolData (keys: count, key type, then
+	/// time and a byte each), or -1 for none.
+	/// </summary>
+	static List<(float, bool)> ReadVisibility( Nif nif, int block )
+	{
+		if ( nif.TypeOf( block ) != "NiBoolInterpolator" ) return null;
+		var r = nif.Open( block );
+		bool constant = r.Byte() != 0;
+		int data = r.Int();
+		var keys = new List<(float, bool)>();
+		if ( nif.TypeOf( data ) == "NiBoolData" )
+		{
+			var d = nif.Open( data );
+			int count = (int)d.UInt();
+			uint kind = count > 0 ? d.UInt() : 0;
+			for ( int i = 0; i < count && i < 4096; i++ )
+			{
+				float time = d.Float();
+				bool value = d.Byte() != 0;
+				if ( kind == 2 ) d.Skip( 2 ); // quadratic keys carry tangents
+				keys.Add( (time, value) );
+			}
+		}
+		if ( keys.Count == 0 ) keys.Add( (float.MinValue, constant) );
+		return keys;
 	}
 
 	static Track ReadTrack( Nif nif, int block )

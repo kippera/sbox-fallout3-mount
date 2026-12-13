@@ -49,16 +49,34 @@ internal static class Placement
 		go.WorldScale = item.Scale;
 	}
 
-	/// <summary>A model standing where the game put it, with exact static collision.</summary>
-	public static GameObject PlaceStatic( Model model, Placed item, string name, GameObject parent )
+	/// <summary>
+	/// A model where the game put it. Static things stand still with exact collision; clutter the game simulates
+	/// gets a body and falls and settles; a lying skeleton or corpse drops as a ragdoll. Anything without physics to
+	/// simulate stays put, so nothing falls through the world.
+	/// </summary>
+	public static GameObject PlaceStatic( Model model, Placed item, string name, GameObject parent, GameMount.PropKind kind = GameMount.PropKind.Static )
 	{
 		var go = Create( name, parent );
 		Place( go, item );
-		go.AddComponent<ModelRenderer>().Model = model;
 
+		if ( kind == GameMount.PropKind.Ragdoll && model.Physics is { Parts.Count: > 0 } )
+		{
+			var renderer = go.AddComponent<SkinnedModelRenderer>();
+			renderer.Model = model;
+			renderer.UseAnimGraph = false;
+			var physics = go.AddComponent<ModelPhysics>();
+			physics.Model = model;
+			physics.Renderer = renderer;
+			return go;
+		}
+
+		go.AddComponent<ModelRenderer>().Model = model;
 		var collider = go.AddComponent<ModelCollider>();
 		collider.Model = model;
-		collider.Static = true;
+
+		bool moves = kind == GameMount.PropKind.Dynamic && model.Physics is { Parts.Count: > 0 };
+		collider.Static = !moves;
+		if ( moves ) go.AddComponent<Rigidbody>();
 		return go;
 	}
 

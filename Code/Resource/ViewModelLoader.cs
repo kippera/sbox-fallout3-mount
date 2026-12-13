@@ -57,6 +57,7 @@ internal sealed class ViewModelLoader( string gunModel, IReadOnlyList<(string Cl
 		public Transform BindLocal;  // under its parent
 		public int Source = -1;      // the game bone it follows
 		public Rotation Axis = Rotation.Identity;
+		public Vector3 ChildAxis = Vector3.Forward; // towards its child joint, in its own frame
 		public bool Gun;             // one of the gun's own bones
 		public Nif.Placement GunLocal;
 	}
@@ -85,16 +86,36 @@ internal sealed class ViewModelLoader( string gunModel, IReadOnlyList<(string Cl
 		{
 			var sourcePalm = Palm( i => bind[rig.Find( i )].Position, $"Bip01 {side} ", ("Finger1", "Finger4", "Finger2", "Hand") );
 			var targetPalm = Palm( n => bones[byName[n]].Bind.Position, "", ($"finger_index_0_{side}", $"finger_pinky_0_{side}", $"finger_middle_0_{side}", $"hand_{side}") );
-			foreach ( var (target, source) in Map( side ) )
+			var pairs = Map( side ).ToList();
+			var sourceOf = pairs.ToDictionary( p => p.Target, p => p.Source );
+			foreach ( var (target, source) in pairs )
 			{
 				if ( !byName.TryGetValue( target, out int t ) || rig.Find( source ) is var s && s < 0 ) continue;
 				var bone = bones[t];
 				bone.Source = s;
+
+				// Each bone's direction is towards its child joint (or on from its parent, for a fingertip), measured on
+				// both skeletons: neither is trusted to point its bones along the same local axis (the Sandbox left arm
+				// is mirrored), so nothing twists
+				var child = ChildOf( target, side );
+				Vector3 targetDir, sourceDir;
+				if ( child is not null && byName.TryGetValue( child, out int tc ) && rig.Find( sourceOf[child] ) is var sc && sc >= 0 )
+				{
+					targetDir = bones[tc].Bind.Position - bone.Bind.Position;
+					sourceDir = bind[sc].Position - bind[s].Position;
+				}
+				else
+				{
+					targetDir = bone.Bind.Position - bones[bone.Parent].Bind.Position;
+					sourceDir = bind[s].Position - bind[rig.Parents[s]].Position;
+				}
+
 				var sourceBind = bind[s].Rotation;
 				var targetBind = bone.Bind.Rotation;
-				var sourceFrame = Rotation.LookAt( sourceBind.Forward, sourcePalm );
-				var targetFrame = Rotation.LookAt( targetBind.Forward, targetPalm );
+				var sourceFrame = Rotation.LookAt( sourceDir.Normal, sourcePalm );
+				var targetFrame = Rotation.LookAt( targetDir.Normal, targetPalm );
 				bone.Axis = sourceBind.Inverse * sourceFrame * targetFrame.Inverse * targetBind;
+				bone.ChildAxis = (targetBind.Inverse * targetDir).Normal;
 			}
 		}
 
@@ -121,7 +142,9 @@ internal sealed class ViewModelLoader( string gunModel, IReadOnlyList<(string Cl
 
 		// The gun's rest: where the first clip holds it
 		var restClip = clips.Count > 0 ? Read( clips[0].File ) : null;
-		var restPose = Solve( bones, rig, restClip, restClip?.Start ?? 0f, weaponSource );
+		// Gun parts an animation doesn't show or hide keep how the aim pose has them (the BB carton stays hidden)
+		bool Shown( string node ) => restClip?.VisibleAt( node, restClip.Start ) ?? true;
+		var restPose = Solve( bones, rig, restClip, restClip?.Start ?? 0f, weaponSource, Shown );
 		for ( int i = 0; i < bones.Count; i++ )
 		{
 			if ( !bones[i].Gun ) continue;
@@ -144,7 +167,7 @@ internal sealed class ViewModelLoader( string gunModel, IReadOnlyList<(string Cl
 			var locals = new Transform[bones.Count];
 			for ( int f = 0; f < frames; f++ )
 			{
-				var model = Solve( bones, rig, sequence, sequence.Start + length * f / (frames - 1), weaponSource );
+				var model = Solve( bones, rig, sequence, sequence.Start + length * f / (frames - 1), weaponSource, Shown );
 				for ( int i = 0; i < bones.Count; i++ )
 					locals[i] = bones[i].Parent >= 0 ? model[bones[i].Parent].ToLocal( model[i] ) : model[i];
 				clip.AddFrame( locals );
@@ -152,6 +175,19 @@ internal sealed class ViewModelLoader( string gunModel, IReadOnlyList<(string Cl
 		}
 
 		return builder.Create();
+	}
+
+	/// <summary>The joint a Sandbox arm bone points at; null for a fingertip.</summary>
+	static string ChildOf( string bone, string s )
+	{
+		if ( bone == $"clavicle_{s}" ) return $"arm_upper_{s}";
+		if ( bone == $"arm_upper_{s}" ) return $"arm_lower_{s}";
+		if ( bone == $"arm_lower_{s}" ) return $"hand_{s}";
+		if ( bone == $"hand_{s}" ) return $"finger_middle_0_{s}";
+		if ( bone.EndsWith( $"_meta_{s}" ) ) return bone.Replace( "_meta_", "_0_" );
+		if ( bone.EndsWith( $"_0_{s}" ) ) return bone.Replace( "_0_", "_1_" );
+		if ( bone.EndsWith( $"_1_{s}" ) ) return bone.Replace( "_1_", "_2_" );
+		return null;
 	}
 
 	/// <summary>The palm's normal from the index and pinky knuckles across, and the middle knuckle out from the wrist.</summary>
@@ -164,7 +200,7 @@ internal sealed class ViewModelLoader( string gunModel, IReadOnlyList<(string Cl
 	}
 
 	/// <summary>Every bone's model-space transform for one moment of a game animation.</summary>
-	static Transform[] Solve( List<Bone> bones, FirstPersonRig rig, Sequence sequence, float time, int weaponSource )
+	static Transform[] Solve( List<Bone> bones, FirstPersonRig rig, Sequence sequence, float time, int weaponSource, Func<string, bool> shown )
 	{
 		var pose = rig.Pose( sequence, time );
 		var model = new Transform[bones.Count];
@@ -198,6 +234,9 @@ internal sealed class ViewModelLoader( string gunModel, IReadOnlyList<(string Cl
 					}
 					t = Parent( i ).ToWorld( new Transform( p * GameMount.Scale, r ) );
 				}
+
+				// Hidden parts shrink to nothing (a zero scale would leave nothing to put their children under)
+				if ( !(sequence?.VisibleAt( bone.Name, time ) ?? shown( bone.Name )) ) t = t.WithScale( 0.001f );
 			}
 			else if ( bone.Source < 0 )
 			{
@@ -236,13 +275,13 @@ internal sealed class ViewModelLoader( string gunModel, IReadOnlyList<(string Cl
 			float upperLength = bones[lower].BindLocal.Position.Length;
 			float lowerLength = bones[hand].BindLocal.Position.Length;
 
-			var clavRotation = Aim( clav.Rotation, SourceAt( upper ) - clav.Position );
-			var shoulder = clav.Position + clavRotation.Forward * clavicleLength;
+			var clavRotation = Aim( clav.Rotation, SourceAt( upper ) - clav.Position, bones[clavicle].ChildAxis );
+			var shoulder = clav.Position + clavRotation * bones[clavicle].ChildAxis * clavicleLength;
 			var wrist = SourceAt( hand );
 			var elbow = Elbow( shoulder, wrist, SourceAt( lower ), upperLength, lowerLength );
 
-			model[upper] = new Transform( shoulder, Aim( Mapped( upper ), elbow - shoulder ) );
-			model[lower] = new Transform( elbow, Aim( Mapped( lower ), wrist - elbow ) );
+			model[upper] = new Transform( shoulder, Aim( Mapped( upper ), elbow - shoulder, bones[upper].ChildAxis ) );
+			model[lower] = new Transform( elbow, Aim( Mapped( lower ), wrist - elbow, bones[lower].ChildAxis ) );
 			model[hand] = new Transform( wrist, Mapped( hand ) );
 			solved[upper] = solved[lower] = solved[hand] = true;
 			return model[i];
@@ -254,16 +293,16 @@ internal sealed class ViewModelLoader( string gunModel, IReadOnlyList<(string Cl
 
 	static int Index( List<Bone> bones, string name ) => bones.FindIndex( b => b.Name == name );
 
-	/// <summary>Turns a rotation the least amount needed for its forward axis to point along <paramref name="direction"/>.</summary>
-	static Rotation Aim( Rotation rotation, Vector3 direction )
+	/// <summary>Turns a rotation the least amount needed for its <paramref name="axis"/> (its own frame) to point along <paramref name="direction"/>.</summary>
+	static Rotation Aim( Rotation rotation, Vector3 direction, Vector3 axis )
 	{
 		if ( direction.IsNearZeroLength ) return rotation;
-		var from = rotation.Forward;
+		var from = (rotation * axis).Normal;
 		var to = direction.Normal;
-		var axis = Vector3.Cross( from, to );
+		var pivot = Vector3.Cross( from, to );
 		float dot = Math.Clamp( Vector3.Dot( from, to ), -1f, 1f );
-		if ( axis.IsNearZeroLength ) return rotation;
-		return Rotation.FromAxis( axis.Normal, MathF.Acos( dot ) * 180f / MathF.PI ) * rotation;
+		if ( pivot.IsNearZeroLength ) return rotation;
+		return Rotation.FromAxis( pivot.Normal, MathF.Acos( dot ) * 180f / MathF.PI ) * rotation;
 	}
 
 	/// <summary>Where an elbow goes for two segments to reach from shoulder to wrist, bending towards <paramref name="pole"/>.</summary>

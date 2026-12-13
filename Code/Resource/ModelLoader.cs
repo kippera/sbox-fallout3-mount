@@ -50,6 +50,9 @@ internal sealed class ModelLoader( string file, bool exact = false ) : ResourceL
 		if ( name.Equals( "static.vmdl", StringComparison.OrdinalIgnoreCase ) ) return new ModelLoader( file, true ) { Flags = ResourceFlags.DeveloperOnly };
 		// "door.vmdl": the same door with its nodes as bones and its own Open/Close animations
 		if ( name.Equals( "door.vmdl", StringComparison.OrdinalIgnoreCase ) ) return new DoorLoader( file ) { Flags = ResourceFlags.DeveloperOnly };
+		// "ragdoll.vmdl": a lying skeleton or corpse, its limbs as bones with jointed physics, like a creature's ragdoll
+		if ( name.Equals( "ragdoll.vmdl", StringComparison.OrdinalIgnoreCase ) )
+			return new CreatureLoader( file, [file[(file.LastIndexOf( '\\' ) + 1)..]] ) { Flags = ResourceFlags.DeveloperOnly };
 		return null;
 	}
 

@@ -57,11 +57,12 @@ internal sealed class CellScene( CellEntry cell ) : SceneLoader<GameMount>
 				continue;
 			}
 
-			var path = form.Type == "TREE" ? Host.TreeModelPath( form, item.Id ) : Host.StaticModelPath( form.Model );
+			var prop = form.Type == "TREE" ? null : Host.PlacedModel( form.Model );
+			var path = form.Type == "TREE" ? Host.TreeModelPath( form, item.Id ) : prop?.Path;
 			if ( path is null ) continue;
 			if ( Model.Load( path ) is not { IsError: false } model ) continue;
 
-			var go = Placement.PlaceStatic( model, item, System.IO.Path.GetFileNameWithoutExtension( form.Model ), null );
+			var go = Placement.PlaceStatic( model, item, System.IO.Path.GetFileNameWithoutExtension( form.Model ), null, prop?.Kind ?? GameMount.PropKind.Static );
 			var placedBounds = model.Bounds.Transform( go.WorldTransform );
 			bounds = bounds is { } known ? known.AddBBox( placedBounds ) : placedBounds;
 		}

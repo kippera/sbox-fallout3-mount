@@ -143,6 +143,22 @@ sealed class Nif
 		or "BSValueNode" or "BSBlastNode" or "BSDamageStage" or "BSDebrisNode" or "NiBillboardNode" or "NiSwitchNode"
 		or "NiLODNode" or "BSMasterParticleSystem" or "NiBSAnimationNode" or "NiBSParticleNode" or "BSTreeNode" or "RootCollisionNode";
 
+	/// <summary>
+	/// How many rigid bodies the game simulates (bhkRigidBody motion system, byte 212, anything but keyframed 6 or
+	/// fixed 7): clutter that falls and rolls has one; a lying skeleton or corpse has one per limb, jointed.
+	/// </summary>
+	public int DynamicBodies()
+	{
+		int count = 0;
+		foreach ( var (type, offset, size) in Blocks )
+		{
+			if ( type is not ("bhkRigidBody" or "bhkRigidBodyT") || size < 216 ) continue;
+			byte motion = data[offset + 212];
+			if ( motion is not (0 or 6 or 7) ) count++;
+		}
+		return count;
+	}
+
 	/// <summary>Where the first node with this name sits in the model (e.g. a lamp's "AttachLight"), or null if it has none.</summary>
 	public Placement? FindNode( string name )
 	{
