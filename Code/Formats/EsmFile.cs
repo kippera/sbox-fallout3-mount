@@ -49,7 +49,11 @@ sealed class CellEntry
 /// An object placed in a cell. RadiusDelta is added to a light's own radius; LoadDoor marks a door that leads to
 /// another cell.
 /// </summary>
-readonly record struct Placed( uint Base, Vector3 Position, Vector3 Angles, float Scale, float RadiusDelta, bool LoadDoor );
+readonly record struct Placed( uint Base, Vector3 Position, Vector3 Angles, float Scale, float RadiusDelta, bool LoadDoor,
+	uint Id = 0, Teleport? Destination = null );
+
+/// <summary>Where a load door leads (XTEL): the door on the other side, and where and which way someone arrives.</summary>
+readonly record struct Teleport( uint Door, Vector3 Position, Vector3 Angles );
 
 /// <summary>
 /// A master file kept open for reading on demand. Form ids are made global: a record's top byte names one of
@@ -275,10 +279,19 @@ sealed class EsmFile : IDisposable
 			var scale = record.Field( "XSCL" ) is { Length: >= 4 } s ? BinaryPrimitives.ReadSingleLittleEndian( s ) : 1f;
 			// XRDS is the light radius change; XRAD is radiation and has nothing to do with lights
 			var radiusDelta = record.Field( "XRDS" ) is { Length: >= 4 } r ? BinaryPrimitives.ReadSingleLittleEndian( r ) : 0f;
-			bool loadDoor = record.Field( "XTEL" ) is not null;
+			var xtel = record.Field( "XTEL" );
+			bool loadDoor = xtel is not null;
+			Teleport? destination = null;
+			if ( xtel is { Length: >= 28 } )
+			{
+				float T( int i ) => BinaryPrimitives.ReadSingleLittleEndian( xtel.AsSpan( 4 + i * 4 ) );
+				destination = new Teleport( file.Global( BinaryPrimitives.ReadUInt32LittleEndian( xtel ) ),
+					new Vector3( T( 0 ), T( 1 ), T( 2 ) ), new Vector3( T( 3 ), T( 4 ), T( 5 ) ) );
+			}
 
 			placed.Add( new Placed( file.Global( BinaryPrimitives.ReadUInt32LittleEndian( name ) ),
-				new Vector3( F( 0 ), F( 1 ), F( 2 ) ), new Vector3( F( 3 ), F( 4 ), F( 5 ) ), scale, radiusDelta, loadDoor ) );
+				new Vector3( F( 0 ), F( 1 ), F( 2 ) ), new Vector3( F( 3 ), F( 4 ), F( 5 ) ), scale, radiusDelta, loadDoor,
+				id, destination ) );
 		}
 		return placed;
 	}

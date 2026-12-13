@@ -74,6 +74,13 @@ internal sealed class CellScene( CellEntry cell ) : SceneLoader<GameMount>
 			}
 
 			if ( string.IsNullOrWhiteSpace( form.Model ) || form.Model.Contains( "marker", StringComparison.OrdinalIgnoreCase ) ) continue;
+
+			if ( form.Type == "DOOR" && PlaceDoor( item, form ) is { } doorBounds )
+			{
+				bounds = bounds is { } knownDoor ? knownDoor.AddBBox( doorBounds ) : doorBounds;
+				continue;
+			}
+
 			if ( Host.StaticModelPath( form.Model ) is not { } path ) continue;
 			if ( Model.Load( path ) is not { IsError: false } model ) continue;
 
@@ -134,6 +141,56 @@ internal sealed class CellScene( CellEntry cell ) : SceneLoader<GameMount>
 		AddRoomTone( bounds );
 
 		AddSpawn( coc, loadDoor, heading, door, bounds );
+
+		// Someone coming through a door into this cell arrives where that door says
+		new GameObject( true, "Arrival" ).AddComponent<CellArrival>().ScenePath = Path;
+	}
+
+	/// <summary>
+	/// A door you can use: animated in place if its model carries its own Open animation, and a load door taking
+	/// you to the cell on its other side. Returns its bounds, or null if it couldn't be placed.
+	/// </summary>
+	BBox? PlaceDoor( Placed item, GameMount.BaseForm form )
+	{
+		var animatedPath = item.LoadDoor ? null : Host.DoorModelPath( form.Model );
+		var path = animatedPath ?? Host.StaticModelPath( form.Model );
+		if ( path is null || Model.Load( path ) is not { IsError: false } model ) return null;
+
+		var go = new GameObject( true, System.IO.Path.GetFileNameWithoutExtension( form.Model ) );
+		go.WorldPosition = GameMount.ToEngine( item.Position );
+		go.WorldRotation = Orientation( item.Angles );
+		go.WorldScale = item.Scale;
+
+		var door = go.AddComponent<CellDoor>();
+		door.Label = form.Name ?? "Door";
+		door.OpenSound = form.OpenSound;
+		door.CloseSound = form.CloseSound;
+
+		if ( animatedPath is not null )
+		{
+			var renderer = go.AddComponent<SkinnedModelRenderer>();
+			renderer.Model = model;
+			renderer.UseAnimGraph = false;
+			door.Renderer = renderer;
+		}
+		else
+		{
+			go.AddComponent<ModelRenderer>().Model = model;
+		}
+
+		var collider = go.AddComponent<ModelCollider>();
+		collider.Model = model;
+		collider.Static = true;
+
+		if ( item.Destination is { } to )
+		{
+			door.LoadDoor = true;
+			door.DestinationDoor = to.Door;
+			door.ArrivalPosition = GameMount.ToEngine( to.Position );
+			door.ArrivalYaw = 90f - to.Angles.z.RadianToDegree();
+		}
+
+		return model.Bounds.Transform( go.WorldTransform );
 	}
 
 	/// <summary>

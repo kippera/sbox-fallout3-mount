@@ -190,9 +190,35 @@ static class NifAnimation
 	public static Sequence Read( Nif nif )
 	{
 		for ( int block = 0; block < nif.Blocks.Length; block++ )
+			if ( nif.TypeOf( block ) == "NiControllerSequence" ) return ReadSequence( nif, block );
+		return null;
+	}
+
+	/// <summary>
+	/// Every animation a file holds. A model can carry its own (a door's "Open" and "Close", in its controller manager),
+	/// where a .kf file holds just one.
+	/// </summary>
+	public static List<Sequence> ReadAll( Nif nif )
+	{
+		var all = new List<Sequence>();
+		for ( int block = 0; block < nif.Blocks.Length; block++ )
 		{
 			if ( nif.TypeOf( block ) != "NiControllerSequence" ) continue;
+			try
+			{
+				if ( ReadSequence( nif, block ) is { } sequence ) all.Add( sequence );
+			}
+			catch ( Exception )
+			{
+				// A sequence we can't read is left out; the rest still play
+			}
+		}
+		return all;
+	}
 
+	static Sequence ReadSequence( Nif nif, int block )
+	{
+		{
 			var r = nif.Open( block );
 			var sequence = new Sequence { Name = nif.String( r.Int() ) };
 			int count = (int)r.UInt();

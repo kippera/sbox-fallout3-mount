@@ -32,7 +32,11 @@ internal sealed class ModelLoader( string file, bool exact = false ) : ResourceL
 	protected override ResourceLoader ResolveChild( string name, out ResourceType type )
 	{
 		type = ResourceType.Model;
-		return !exact && name.Equals( "static.vmdl", StringComparison.OrdinalIgnoreCase ) ? new ModelLoader( file, true ) { Flags = ResourceFlags.DeveloperOnly } : null;
+		if ( exact ) return null;
+		if ( name.Equals( "static.vmdl", StringComparison.OrdinalIgnoreCase ) ) return new ModelLoader( file, true ) { Flags = ResourceFlags.DeveloperOnly };
+		// "door.vmdl": the same door with its nodes as bones and its own Open/Close animations
+		if ( name.Equals( "door.vmdl", StringComparison.OrdinalIgnoreCase ) ) return new DoorLoader( file ) { Flags = ResourceFlags.DeveloperOnly };
+		return null;
 	}
 
 	protected override object Load()

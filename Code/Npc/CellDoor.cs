@@ -1,0 +1,122 @@
+namespace Fallout;
+
+/// <summary>
+/// A door you can use. A load door takes you to the cell on its other side, arriving where the game puts the player;
+/// any other door swings open or shut with its own animation and sounds, and stops blocking the way while open.
+/// </summary>
+[Title( "Fallout 3 Door" ), Category( "Fallout 3" ), Icon( "door_front" )]
+public sealed class CellDoor : Component, Component.IPressable
+{
+	/// <summary>The door's name from its record, for the prompt.</summary>
+	[Property] public string Label { get; set; } = "Door";
+
+	/// <summary>Leads to another cell rather than opening.</summary>
+	[Property] public bool LoadDoor { get; set; }
+
+	/// <summary>The door on the other side (global form id); the cell that holds it is where this one leads.</summary>
+	[Property] public uint DestinationDoor { get; set; }
+
+	/// <summary>Where someone arrives on the other side, in inches, and which way they face (yaw in degrees).</summary>
+	[Property] public Vector3 ArrivalPosition { get; set; }
+	[Property] public float ArrivalYaw { get; set; }
+
+	[Property] public uint OpenSound { get; set; }
+	[Property] public uint CloseSound { get; set; }
+
+	/// <summary>The animated door, for doors that open in place.</summary>
+	[Property] public SkinnedModelRenderer Renderer { get; set; }
+
+	bool open;
+	TimeSince sinceUsed = 10f;
+
+	IPressable.Tooltip? IPressable.GetTooltip( IPressable.Event e )
+	{
+		if ( !LoadDoor ) return new IPressable.Tooltip( Label, "door_front", open ? "Close" : "Open", true, this );
+
+		bool known = GameMount.Current?.DoorScene( DestinationDoor ) is not null;
+		return new IPressable.Tooltip( Label, "door_front", known ? "Go through" : "Leads outside (not mounted yet)", known, this );
+	}
+
+	bool IPressable.Press( IPressable.Event e )
+	{
+		// One use per press, however long it's held
+		if ( sinceUsed < 0.5f ) return false;
+		sinceUsed = 0;
+
+		if ( LoadDoor ) return Travel();
+
+		Swing( !open );
+		return true;
+	}
+
+	/// <summary>Plays the door's Open or Close animation and sound; an open door is no obstacle.</summary>
+	void Swing( bool opening )
+	{
+		open = opening;
+		GameMount.Current?.Play( opening ? OpenSound : CloseSound, GameObject );
+
+		if ( Renderer.IsValid() )
+		{
+			Renderer.Sequence.Name = opening ? "open" : "close";
+			Renderer.Sequence.Looping = false;
+			Renderer.Sequence.Time = 0;
+		}
+
+		foreach ( var collider in GetComponents<Collider>() ) collider.Enabled = !opening;
+	}
+
+	/// <summary>Loads the cell on the other side, to arrive where the game would put the player.</summary>
+	bool Travel()
+	{
+		if ( !Networking.IsHost || GameMount.Current?.DoorScene( DestinationDoor ) is not { } scene ) return false;
+
+		GameMount.Current.Play( OpenSound, GameObject );
+		CellArrival.Pending = (scene, ArrivalPosition, ArrivalYaw);
+		Game.ChangeScene( scene );
+		return true;
+	}
+}
+
+/// <summary>
+/// Puts whoever came through a load door where the door on this side says they arrive. The scene is built once
+/// and shared by every door into it, so the arrival is moved here when the scene starts, not baked into it.
+/// </summary>
+[Title( "Fallout 3 Cell Arrival" ), Category( "Fallout 3" )]
+public sealed class CellArrival : Component
+{
+	/// <summary>The scene a door is taking someone to, and where in it they arrive.</summary>
+	internal static (string Scene, Vector3 Position, float Yaw)? Pending;
+
+	/// <summary>This cell's scene path, to tell a pending arrival for it from one for somewhere else.</summary>
+	[Property] public string ScenePath { get; set; }
+
+	(Vector3 Position, float Yaw)? arrival;
+	TimeSince sinceStart;
+
+	protected override void OnStart()
+	{
+		if ( Pending is not { } pending || !string.Equals( pending.Scene, ScenePath, StringComparison.OrdinalIgnoreCase ) ) return;
+		Pending = null;
+		arrival = (pending.Position, pending.Yaw);
+		sinceStart = 0;
+
+		// Players spawn at the spawn point; put it at the door
+		foreach ( var spawn in Scene.GetAllComponents<SpawnPoint>() )
+			spawn.WorldTransform = new Transform( pending.Position + Vector3.Up * 4, Rotation.FromYaw( pending.Yaw ) );
+	}
+
+	protected override void OnUpdate()
+	{
+		if ( arrival is not { } at ) return;
+
+		// A player already in the world when the scene came up is moved there too, for the first moments
+		foreach ( var player in Scene.GetAllComponents<PlayerController>() )
+		{
+			if ( player.WorldPosition.Distance( at.Position ) < 32f ) continue;
+			player.WorldPosition = at.Position + Vector3.Up * 4;
+			player.EyeAngles = new Angles( 0, at.Yaw, 0 );
+		}
+
+		if ( sinceStart > 1.5f ) arrival = null;
+	}
+}

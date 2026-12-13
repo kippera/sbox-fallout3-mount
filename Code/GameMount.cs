@@ -37,7 +37,8 @@ public sealed partial class GameMount : BaseGameMount
 	readonly List<EsmFile> masters = new();
 
 	/// <summary>A record something can be placed from: its type, its model, and for lights the light settings and fade (brightness).</summary>
-	internal readonly record struct BaseForm( string Type, string Model, byte[] Light, float Fade = 1f, uint Sound = 0 );
+	internal readonly record struct BaseForm( string Type, string Model, byte[] Light, float Fade = 1f, uint Sound = 0,
+		uint OpenSound = 0, uint CloseSound = 0, string Name = null );
 
 	readonly Dictionary<uint, BaseForm> bases = new();
 	readonly Dictionary<uint, CellEntry> cells = new();
@@ -63,6 +64,10 @@ public sealed partial class GameMount : BaseGameMount
 		files.Clear();
 		bases.Clear();
 		cells.Clear();
+		cellScenes.Clear();
+		doorIndex = null;
+		lock ( animatedDoors ) animatedDoors.Clear();
+		lock ( attachLights ) attachLights.Clear();
 		forms.Clear();
 		ClearSounds();
 		foreach ( var master in masters ) master.Dispose();
@@ -344,7 +349,11 @@ public sealed partial class GameMount : BaseGameMount
 						Fade: record.Type == "LIGH" && record.Field( "FNAM" ) is { Length: >= 4 } fn && BitConverter.ToSingle( fn, 0 ) is var f && float.IsFinite( f ) && f > 0 ? f : 1f,
 						// Sound sources placed as they are, and the hum or crackle an activator or light makes
 						Sound: record.Type == "SOUN" ? record.FormId
-							: record.Type is "ACTI" or "LIGH" or "TACT" && record.Field( "SNAM" ) is { Length: >= 4 } snam ? master.Global( BitConverter.ToUInt32( snam, 0 ) ) : 0 );
+							: record.Type is "ACTI" or "LIGH" or "TACT" && record.Field( "SNAM" ) is { Length: >= 4 } snam ? master.Global( BitConverter.ToUInt32( snam, 0 ) ) : 0,
+						// A door's open and close sounds
+						OpenSound: record.Type == "DOOR" && record.Field( "SNAM" ) is { Length: >= 4 } open ? master.Global( BitConverter.ToUInt32( open, 0 ) ) : 0,
+						CloseSound: record.Type == "DOOR" && record.Field( "ANAM" ) is { Length: >= 4 } close ? master.Global( BitConverter.ToUInt32( close, 0 ) ) : 0,
+						Name: record.String( "FULL" ) );
 
 				// A later master (a DLC) edits a cell an earlier one made: fold its changes into the one entry
 				foreach ( var cell in master.IndexInteriors() )
@@ -365,8 +374,70 @@ public sealed partial class GameMount : BaseGameMount
 			if ( !cell.HasChildren ) continue;
 			var slug = Slug( cell.EditorId ?? $"{cell.FormId:x8}" );
 			if ( slug.Length == 0 || !used.Add( slug ) ) slug = $"{slug}_{cell.FormId:x8}";
-			context.Add( ResourceType.Scene, $"cells/{slug}", new CellScene( cell ) );
+			var scene = new CellScene( cell );
+			context.Add( ResourceType.Scene, $"cells/{slug}", scene );
+			cellScenes[cell.FormId] = scene;
 		}
+
+		// Which cell each load door is in, for the doors leading to it; read in the background, it takes a while
+		doorIndex = GameTask.RunInThreadAsync( IndexDoors );
+	}
+
+	readonly Dictionary<uint, CellScene> cellScenes = new();
+	Task<Dictionary<uint, uint>> doorIndex;
+
+	Dictionary<uint, uint> IndexDoors()
+	{
+		var index = new Dictionary<uint, uint>();
+		foreach ( var cell in cells.Values )
+		{
+			if ( !cell.HasChildren ) continue;
+			try
+			{
+				foreach ( var item in cell.File.ReadPlaced( cell ) )
+					if ( item.LoadDoor && item.Id != 0 ) index[item.Id] = cell.FormId;
+			}
+			catch ( Exception e )
+			{
+				Log.Warning( e, $"Couldn't index the doors of {cell.EditorId}" );
+			}
+		}
+		return index;
+	}
+
+	/// <summary>
+	/// The scene a load door leads to: the cell holding the door on the other side. Null while the doors are still
+	/// being indexed, or when the other side isn't an interior cell (the wasteland isn't mounted yet).
+	/// </summary>
+	internal string DoorScene( uint door )
+	{
+		if ( door == 0 || doorIndex is not { IsCompletedSuccessfully: true } done ) return null;
+		return done.Result.TryGetValue( door, out var cell ) && cellScenes.TryGetValue( cell, out var scene ) ? scene.Path : null;
+	}
+
+	/// <summary>The scene path of a cell, for its arrival point to know itself.</summary>
+	internal string CellScenePath( uint cell ) => cellScenes.TryGetValue( cell, out var scene ) ? scene.Path : null;
+
+	readonly Dictionary<string, bool> animatedDoors = new( StringComparer.OrdinalIgnoreCase );
+
+	/// <summary>The mounted animated version of a door model, when the model carries its own Open animation; else null.</summary>
+	internal string DoorModelPath( string model )
+	{
+		if ( string.IsNullOrWhiteSpace( model ) ) return null;
+		var file = $"meshes\\{model.TrimStart( '\\' )}";
+		if ( !files.ContainsKey( file ) ) return null;
+
+		bool animated;
+		lock ( animatedDoors )
+		{
+			if ( !animatedDoors.TryGetValue( file, out animated ) )
+			{
+				try { animated = new Nif( Read( file ) ).Blocks.Any( b => b.Type == "NiControllerManager" ); }
+				catch ( Exception ) { animated = false; }
+				animatedDoors[file] = animated;
+			}
+		}
+		return animated ? $"mount://{Ident}/{MountPath( file )}.vmdl/door.vmdl" : null;
 	}
 
 	readonly Dictionary<string, Vector3?> attachLights = new( StringComparer.OrdinalIgnoreCase );
