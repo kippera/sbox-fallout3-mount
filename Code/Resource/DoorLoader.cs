@@ -170,10 +170,12 @@ internal sealed class DoorLoader( string file, bool openPose = false ) : Resourc
 			builder.AddMesh( mesh );
 		}
 
-		if ( points.Count > 0 )
+		// Collision where the door stands shut (the end of its Close animation), not its saved pose
+		var (shut, shutIndices) = PosedPoints( read, binds, parents, bindModel, sequences, Locals, "close" );
+		if ( shut.Count > 0 )
 		{
 			if ( nif.HavokMaterial() is { } havok ) builder.WithSurface( GameMount.SurfaceName( havok ) );
-			builder.AddCollisionMesh( points, pointIndices );
+			builder.AddCollisionMesh( shut, shutIndices );
 		}
 
 		// The model's own animations: each frame, every bone at its rest place unless the sequence moves it; the
@@ -202,16 +204,18 @@ internal sealed class DoorLoader( string file, bool openPose = false ) : Resourc
 	}
 
 	/// <summary>
-	/// The door's collision where the end of its Open animation leaves it: every solid point carried from its bone's
-	/// rest place to that bone's open place.
+	/// The door's solid points where the end of one of its animations leaves it ("close": shut; "open": open), or at
+	/// rest when it has no such animation: every point carried from its bone's rest place to that bone's place then.
+	/// Many doors are saved swung up or turned and only ever shown through their animations.
 	/// </summary>
-	Model OpenCollision( Nif nif, List<(Nif.AvObject Object, int Bone, Nif.Placement Local, Nif.Geometry Geometry, Nif.Surface Surface)> read,
-		List<Nif.Placement> binds, List<int> parents, Transform[] bindModel, List<Sequence> sequences, Func<Sequence, float, Transform[]> locals )
+	static (List<Vector3> Points, List<int> Indices) PosedPoints( List<(Nif.AvObject Object, int Bone, Nif.Placement Local, Nif.Geometry Geometry, Nif.Surface Surface)> read,
+		List<Nif.Placement> binds, List<int> parents, Transform[] bindModel, List<Sequence> sequences, Func<Sequence, float, Transform[]> locals, string pose )
 	{
-		var open = sequences.FirstOrDefault( q => q.Name.Equals( "open", StringComparison.OrdinalIgnoreCase ) );
-		var pose = locals( open, open?.Stop ?? 0f );
-		var model = new Transform[pose.Length];
-		for ( int b = 0; b < pose.Length; b++ ) model[b] = parents[b] >= 0 ? model[parents[b]].ToWorld( pose[b] ) : pose[b];
+		var sequence = sequences.FirstOrDefault( q => q.Name.Equals( pose, StringComparison.OrdinalIgnoreCase ) );
+		var frame = locals( sequence, sequence?.Stop ?? 0f );
+		var model = new Transform[frame.Length];
+		for ( int b = 0; b < frame.Length; b++ ) model[b] = parents[b] >= 0 ? model[parents[b]].ToWorld( frame[b] ) : frame[b];
+		if ( sequence is null ) model = bindModel;
 
 		var points = new List<Vector3>();
 		var indices = new List<int>();
@@ -224,7 +228,14 @@ internal sealed class DoorLoader( string file, bool openPose = false ) : Resourc
 				points.Add( model[bone].PointToWorld( bindModel[bone].PointToLocal( GameMount.ToEngine( place.Apply( v ) ) ) ) );
 			foreach ( var (a, b, c) in geometry.Triangles ) { indices.Add( first + a ); indices.Add( first + b ); indices.Add( first + c ); }
 		}
+		return (points, indices);
+	}
 
+	/// <summary>The door's collision only, open.</summary>
+	Model OpenCollision( Nif nif, List<(Nif.AvObject Object, int Bone, Nif.Placement Local, Nif.Geometry Geometry, Nif.Surface Surface)> read,
+		List<Nif.Placement> binds, List<int> parents, Transform[] bindModel, List<Sequence> sequences, Func<Sequence, float, Transform[]> locals )
+	{
+		var (points, indices) = PosedPoints( read, binds, parents, bindModel, sequences, locals, "open" );
 		var builder = Model.Builder.WithName( Path );
 		if ( points.Count > 0 )
 		{

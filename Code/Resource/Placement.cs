@@ -113,7 +113,9 @@ internal static class Placement
 
 	public static BBox? PlaceDoor( GameMount host, Placed item, GameMount.BaseForm form, GameObject parent )
 	{
-		var animatedPath = item.LoadDoor ? null : host.DoorModelPath( form.Model );
+		// Every door that carries its own animations is shown through them, load doors too: many are saved swung up or
+		// turned, and the game only ever shows them shut
+		var animatedPath = host.DoorModelPath( form.Model );
 		var path = animatedPath ?? host.StaticModelPath( form.Model );
 		if ( path is null || Model.Load( path ) is not { IsError: false } model ) return null;
 
