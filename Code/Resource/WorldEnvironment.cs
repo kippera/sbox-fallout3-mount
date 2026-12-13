@@ -100,11 +100,18 @@ public sealed class WorldEnvironment : Component
 		fog.DistanceEnabled = true;
 		fog.Mode = Sandbox.Rendering.FogMode.Distance;
 		fog.DistanceRange = new Vector2( MathF.Max( 0f, near ), far );
-		fog.FalloffExponent = w.FogPower > 0 ? w.FogPower : 1f;
+		fog.FalloffExponent = FogCurve( w.FogPower );
 		fog.ColorSource = FogColorSource.Constant;
 		fog.Color = w.Fog;
 		fog.SkyAffect = 0f;
 	}
+
+	/// <summary>
+	/// The game's fog power as the engine's falloff exponent. Fallout's clear Wasteland has power 0.4 and hardly any
+	/// fog nearby; taken as an exponent that thickens fog fast close in. Its inverse keeps the near distance clear and
+	/// gathers the fog towards the far end, as the game looks.
+	/// </summary>
+	internal static float FogCurve( float power ) => power > 0.01f ? Math.Clamp( 1f / power, 1f, 6f ) : 1f;
 
 	/// <summary>
 	/// The weather's sky as a painted cubemap on a copy of the engine's day sky material (a material made in code can

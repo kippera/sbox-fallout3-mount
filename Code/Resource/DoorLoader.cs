@@ -152,6 +152,13 @@ internal sealed class DoorLoader( string file ) : ResourceLoader<GameMount>
 			}
 		}
 
+		// An open door swings out past the closed door's bounds: draw it wherever the leaf can reach, so it isn't
+		// culled when seen up close
+		if ( bounds.Mins.x <= bounds.Maxs.x )
+		{
+			float reach = MathF.Max( bounds.Size.x, MathF.Max( bounds.Size.y, bounds.Size.z ) );
+			builder.WithViewBounds( new BBox( bounds.Center - reach, bounds.Center + reach ) );
+		}
 		return builder.Create();
 	}
 

@@ -27,6 +27,30 @@ public sealed class CellDoor : Component, Component.IPressable
 	[Property] public SkinnedModelRenderer Renderer { get; set; }
 
 	bool open;
+
+	/// <summary>
+	/// Starts shut: the end of the door's Close animation. Left alone, the renderer plays whichever of the door's own
+	/// animations comes first, which can leave the door standing open on the wrong side of its frame, away from its
+	/// (closed) collision.
+	/// </summary>
+	protected override void OnStart()
+	{
+		if ( !Renderer.IsValid() ) return;
+		var names = Enumerable.Range( 0, Renderer.Model?.AnimationCount ?? 0 ).Select( i => Renderer.Model.GetAnimationName( i ) ).ToList();
+		Renderer.Sequence.Looping = false;
+		if ( names.Contains( "close" ) )
+		{
+			Renderer.Sequence.Name = "close";
+			Renderer.Sequence.Time = MathF.Max( Renderer.Sequence.Duration, 0f );
+		}
+		else if ( names.Contains( "open" ) )
+		{
+			// The start of opening is shut
+			Renderer.Sequence.Name = "open";
+			Renderer.Sequence.Time = 0;
+			Renderer.Sequence.PlaybackRate = 0;
+		}
+	}
 	TimeSince sinceUsed = 10f;
 
 	IPressable.Tooltip? IPressable.GetTooltip( IPressable.Event e )
@@ -57,6 +81,7 @@ public sealed class CellDoor : Component, Component.IPressable
 
 		if ( Renderer.IsValid() )
 		{
+			Renderer.Sequence.PlaybackRate = 1;
 			Renderer.Sequence.Name = opening ? "open" : "close";
 			Renderer.Sequence.Looping = false;
 			Renderer.Sequence.Time = 0;

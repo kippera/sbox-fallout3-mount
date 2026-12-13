@@ -166,7 +166,7 @@ internal sealed class CellScene( CellEntry cell ) : SceneLoader<GameMount>
 		fog.DistanceEnabled = true;
 		fog.Mode = Sandbox.Rendering.FogMode.Distance;
 		fog.DistanceRange = new Vector2( near * GameMount.Scale, far * GameMount.Scale );
-		fog.FalloffExponent = power > 0 ? power : 1f;
+		fog.FalloffExponent = WorldEnvironment.FogCurve( power );
 		fog.ColorSource = FogColorSource.Constant;
 		fog.Color = new Color( lighting[8] / 255f, lighting[9] / 255f, lighting[10] / 255f );
 	}
