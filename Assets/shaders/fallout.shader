@@ -66,7 +66,16 @@ struct PixelInput
 //   3 multiplied in (shadow and grime cards: dark detail on white)
 // The states go before pixel.slangh: its pixel_states writes its own defaults unless these are already set.
 // The opaque variant leaves them to it.
-#if ( FALLOUT_BLEND != 0 )
+#if ( FALLOUT_BLEND == 4 )
+	// Cut out (fences, grates, branches): solid where it's drawn, writing depth, but flagged translucent so the
+	// renderer keeps it out of its shared depth-only pass, which knows nothing of the cut-out and filled the holes in
+	#define BLEND_MODE_ALREADY_SET
+	#define DEPTH_STATE_ALREADY_SET
+	RenderState( DepthEnable, true );
+	RenderState( DepthFunc, GREATER_EQUAL );
+	RenderState( DepthWriteEnable, true );
+	RenderState( BlendEnable, false );
+#elif ( FALLOUT_BLEND != 0 )
 	#define BLEND_MODE_ALREADY_SET
 	#define DEPTH_STATE_ALREADY_SET
 	RenderState( DepthEnable, true );

@@ -899,7 +899,8 @@ public sealed partial class GameMount : BaseGameMount
 	/// keeps a material out of the depth prepass and in the translucent layer, only comes from a compiled material file,
 	/// so see-through materials start as copies of these rather than from Material.Create.
 	/// </summary>
-	static readonly string[] Templates = { null, "materials/fallout/fallout_blend.vmat", "materials/fallout/fallout_add.vmat", "materials/fallout/fallout_multiply.vmat" };
+	static readonly string[] Templates = { null, "materials/fallout/fallout_blend.vmat", "materials/fallout/fallout_add.vmat", "materials/fallout/fallout_multiply.vmat",
+		"materials/fallout/fallout_cutout.vmat" };
 
 	internal Material GetMaterial( Nif.Surface surface )
 	{
@@ -916,7 +917,8 @@ public sealed partial class GameMount : BaseGameMount
 		var shader = blend switch { 1 => "shaders/fallout_blend.shader", 2 => "shaders/fallout_add.shader", 3 => "shaders/fallout_multiply.shader", _ => "shaders/fallout.shader" };
 		var name = $"fallout3/material{key.GetHashCode():x8}";
 		string via = "create";
-		var material = blend == 0 ? Material.Create( name, shader ) : SeeThroughMaterial( blend, name, shader, out via );
+		var material = blend != 0 ? SeeThroughMaterial( blend, name, shader, out via )
+			: cutoff > 0f ? CutOutMaterial( name, shader ) : Material.Create( name, shader );
 
 		if ( blend != 0 && !loggedBlend[blend] )
 		{
@@ -955,6 +957,18 @@ public sealed partial class GameMount : BaseGameMount
 	/// engine's own translucent material with our shader put in, else (still drawn as if solid) one made from the shader.
 	/// A loaded material that failed still reports valid, so the translucent flag is what tells a usable one.
 	/// </summary>
+	/// <summary>
+	/// A material the renderer treats as cut out (alpha tested): a copy of the compiled template. Made in code, the
+	/// renderer would take it for solid and fill its depth prepass with the whole card, so the cut-out parts of fences,
+	/// grates and branches showed black. Solid surfaces stay plain, for the renderer's fast depth path.
+	/// </summary>
+	static Material CutOutMaterial( string name, string shader )
+	{
+		if ( Material.Load( Templates[4] ) is { IsValid: true, Flags.IsTranslucent: true } template && template.CreateCopy( name ) is { } copy )
+			return copy;
+		return Material.Create( name, "shaders/fallout_cutout.shader" );
+	}
+
 	static Material SeeThroughMaterial( int blend, string name, string shader, out string via )
 	{
 		if ( Material.Load( Templates[blend] ) is { IsValid: true, Flags.IsTranslucent: true } template && template.CreateCopy( name ) is { } copy )

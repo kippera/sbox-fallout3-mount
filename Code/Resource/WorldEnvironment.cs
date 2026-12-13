@@ -19,8 +19,14 @@ public sealed class WorldEnvironment : Component
 	/// <summary>How far every camera sees, in inches.</summary>
 	[Property] public float FarClip { get; set; } = 150000f;
 
-	/// <summary>The game's sunlight colour is dim next to the engine's lights; this brings it up to daylight.</summary>
-	[Property] public float SunIntensity { get; set; } = 2f;
+	/// <summary>How strong the sun is, on top of the weather's sunlight colour.</summary>
+	[Property] public float SunIntensity { get; set; } = 1.6f;
+
+	/// <summary>How strong the weather's ambient (shadow) light is.</summary>
+	[Property] public float AmbientIntensity { get; set; } = 1f;
+
+	/// <summary>The game's colours are stored as seen (gamma); lights take linear values.</summary>
+	static Color Linear( Color c ) => new( MathF.Pow( c.r, 2.2f ), MathF.Pow( c.g, 2.2f ), MathF.Pow( c.b, 2.2f ) );
 
 	TimeUntil nextCameraCheck;
 
@@ -33,7 +39,7 @@ public sealed class WorldEnvironment : Component
 		if ( weather is { } w )
 		{
 			AddSun( w );
-			Child( "Ambient" ).AddComponent<AmbientLight>().Color = w.Ambient;
+			Child( "Ambient" ).AddComponent<AmbientLight>().Color = Linear( w.Ambient ) * AmbientIntensity;
 			AddFog( w );
 			AddSky( w );
 		}
@@ -79,13 +85,13 @@ public sealed class WorldEnvironment : Component
 		go.WorldRotation = Rotation.LookAt( w.SunDirection );
 
 		var sun = go.AddComponent<DirectionalLight>();
-		sun.LightColor = w.Sunlight * SunIntensity;
+		sun.LightColor = Linear( w.Sunlight ) * SunIntensity;
 		sun.Shadows = true;
 		sun.ShadowCascadeCount = 4;
 		sun.ShadowCascadeSplitRatio = 0.9f;
 		// Sunlight scattering into miles of air would turn the whole view to haze
 		sun.FogMode = Light.FogInfluence.Disabled;
-		sun.SkyColor = w.Horizon * 0.3f;
+
 	}
 
 	/// <summary>The weather's distance fog, set up like an interior cell's; the sky is painted with its own haze.</summary>
@@ -120,7 +126,8 @@ public sealed class WorldEnvironment : Component
 	void AddSky( WeatherState w )
 	{
 		var sky = Child( "Sky" ).AddComponent<SkyBox2D>();
-		sky.SkyIndirectLighting = true;
+		// The weather's ambient light is the fill; the sky lighting the scene as well doubled it
+		sky.SkyIndirectLighting = false;
 
 		var template = Material.Load( "materials/skybox/skybox_day_01.vmat" );
 		var material = template is { IsValid: true } && !template.IsError ? template.CreateCopy( $"fallout3_sky_{World:x8}" ) : null;
