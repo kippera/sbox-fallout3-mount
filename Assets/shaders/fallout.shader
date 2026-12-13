@@ -120,7 +120,8 @@ float g_flNormalGreen < Default( 1.0 ); Range( -1.0, 1.0 ); >;
 
 #if ( S_BLEND == 3 )
 	// Darken what's behind by the texture, fading back to no change where it's transparent
-	return float4( lerp( float3( 1, 1, 1 ), texel.rgb, texel.a ), 1 );
+	float3 tint = texel.rgb * lerp( float3( 1, 1, 1 ), i.vVertexColor.rgb, g_flVertexColors );
+	return float4( lerp( float3( 1, 1, 1 ), tint, texel.a ), 1 );
 #elif ( S_BLEND == 2 )
 	float3 added = texel.rgb * texel.a * lerp( float3( 1, 1, 1 ), i.vVertexColor.rgb, g_flVertexColors );
 	return float4( added, 1 );

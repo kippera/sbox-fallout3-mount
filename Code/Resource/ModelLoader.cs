@@ -88,6 +88,9 @@ internal sealed class ModelLoader( string file, bool exact = false ) : ResourceL
 			if ( !batches.TryGetValue( material, out var batch ) )
 				batches[material] = batch = new Batch { Material = material };
 
+			// Only solid surfaces collide: glass, glows, light shafts and painted darkness are see-through and walk-through
+			bool solid = GameMount.BlendMode( surface ) == 0;
+
 			int first = batch.Vertices.Count;
 			int pointFirst = points.Count;
 			for ( int i = 0; i < geometry.Vertices.Length; i++ )
@@ -98,14 +101,14 @@ internal sealed class ModelLoader( string file, bool exact = false ) : ResourceL
 
 				var colour = i < geometry.Colors.Length ? MeshTools.ToColor32( geometry.Colors[i] ) : new Color32( 255, 255, 255, 255 );
 				batch.Vertices.Add( new Vertex { Position = position, Normal = normal, Uv = uv, Color = colour } );
-				points.Add( position );
+				if ( solid ) points.Add( position );
 				bounds = bounds.AddPoint( position );
 			}
 
 			foreach ( var (a, b, c) in geometry.Triangles )
 			{
 				batch.Indices.Add( first + a ); batch.Indices.Add( first + b ); batch.Indices.Add( first + c );
-				pointIndices.Add( pointFirst + a ); pointIndices.Add( pointFirst + b ); pointIndices.Add( pointFirst + c );
+				if ( solid ) { pointIndices.Add( pointFirst + a ); pointIndices.Add( pointFirst + b ); pointIndices.Add( pointFirst + c ); }
 
 				if ( surface.DoubleSided )
 				{
@@ -119,7 +122,7 @@ internal sealed class ModelLoader( string file, bool exact = false ) : ResourceL
 			for ( int i = 0; i < tangents.Length; i++ ) span[i].Tangent = tangents[i];
 		}
 
-		if ( points.Count == 0 ) throw new InvalidDataException( $"{file} has nothing to draw" );
+		if ( batches.Count == 0 ) throw new InvalidDataException( $"{file} has nothing to draw" );
 
 		var builder = Model.Builder.WithName( Path );
 		foreach ( var batch in batches.Values )
@@ -130,6 +133,9 @@ internal sealed class ModelLoader( string file, bool exact = false ) : ResourceL
 			mesh.Bounds = bounds;
 			builder.AddMesh( mesh );
 		}
+
+		// Purely see-through models (a light shaft, a glow) have nothing to collide with
+		if ( points.Count == 0 ) return builder.Create();
 
 		builder.AddTraceMesh( points, pointIndices );
 		if ( exact )

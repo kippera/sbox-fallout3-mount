@@ -26,6 +26,7 @@ internal sealed class CreatureLoader( string skeleton, string[] parts, float siz
 		public int Block;
 		public int Parent = -1;
 		public Nif.Placement Bind;
+		public Nif.Placement Local;
 		public int? Collision;
 	}
 
@@ -47,7 +48,7 @@ internal sealed class CreatureLoader( string skeleton, string[] parts, float siz
 			var name = string.IsNullOrEmpty( o.Name ) || byName.ContainsKey( o.Name ) ? $"{o.Name}_{block}" : o.Name;
 
 			int index = bones.Count;
-			bones.Add( new Bone { Name = name, Block = block, Parent = parent, Bind = bind, Collision = o.Collision >= 0 ? o.Collision : null } );
+			bones.Add( new Bone { Name = name, Block = block, Parent = parent, Bind = bind, Local = o.Local, Collision = o.Collision >= 0 ? o.Collision : null } );
 			byName[name] = index;
 			foreach ( int child in o.Children ) Visit( child, index, bind, depth + 1 );
 		}
@@ -73,6 +74,7 @@ internal sealed class CreatureLoader( string skeleton, string[] parts, float siz
 		if ( bounds.Mins.x > bounds.Maxs.x ) throw new InvalidDataException( $"{skeleton} has no body parts to draw" );
 
 		AddRagdoll( builder, nif, bones );
+		AddAnimations( builder, bones, folder );
 		return builder.Create();
 	}
 
@@ -187,6 +189,71 @@ internal sealed class CreatureLoader( string skeleton, string[] parts, float siz
 			mesh.Bounds = bounds;
 			builder.AddMesh( mesh );
 		}
+	}
+
+	/// <summary>Animations play at this rate once baked.</summary>
+	const float FrameRate = 30f;
+
+	/// <summary>
+	/// Every .kf file under the creature's folder, baked into the model as an animation named after its path
+	/// ("mtidle", "locomotion_mtfastforward"...). Bones a file doesn't move keep their rest pose. The bone that carries
+	/// the creature through the world keeps its rest position across the ground, so walks play on the spot and
+	/// whatever moves the creature supplies the travel.
+	/// </summary>
+	void AddAnimations( ModelBuilder builder, List<Bone> bones, string folder )
+	{
+		var frame = new Transform[bones.Count];
+		var rest = bones.Select( b => LocalTransform( b.Local ) ).ToArray();
+
+		foreach ( var file in Host.FilesUnder( folder, ".kf" ).OrderBy( f => f, StringComparer.OrdinalIgnoreCase ) )
+		{
+			Sequence sequence;
+			try
+			{
+				sequence = NifAnimation.Read( new Nif( Host.Read( file ) ) );
+			}
+			catch ( Exception e )
+			{
+				Log.Warning( e, $"Couldn't read animation {file}" );
+				continue;
+			}
+			if ( sequence is null || sequence.Tracks.Count == 0 ) continue;
+
+			var name = System.IO.Path.ChangeExtension( file[(folder.Length + 1)..], null ).Replace( '\\', '_' ).ToLowerInvariant();
+			float length = MathF.Max( sequence.Stop - sequence.Start, 0f );
+			int frames = Math.Max( 2, (int)MathF.Round( length * FrameRate ) + 1 );
+
+			var tracks = new Track[bones.Count];
+			for ( int b = 0; b < bones.Count; b++ ) sequence.Tracks.TryGetValue( bones[b].Name, out tracks[b] );
+
+			var clip = builder.AddAnimation( name, FrameRate ).WithLooping( sequence.Cycle == 0 );
+			for ( int f = 0; f < frames; f++ )
+			{
+				float time = sequence.Start + length * f / (frames - 1);
+				for ( int b = 0; b < bones.Count; b++ )
+				{
+					frame[b] = rest[b];
+					if ( tracks[b] is not { } track ) continue;
+
+					var (position, rotation) = track.Sample( time );
+					if ( position is { } p )
+					{
+						if ( string.Equals( bones[b].Name, sequence.AccumRoot, StringComparison.OrdinalIgnoreCase ) )
+							p = new Vector3( bones[b].Local.Translation.x, bones[b].Local.Translation.y, p.z );
+						frame[b] = frame[b].WithPosition( ToEngine( p ) );
+					}
+					if ( rotation is { } q ) frame[b] = frame[b].WithRotation( new Rotation( q.X, q.Y, q.Z, q.W ) );
+				}
+				clip.AddFrame( frame );
+			}
+		}
+	}
+
+	/// <summary>A bone's placement relative to its parent, in engine units.</summary>
+	Transform LocalTransform( Nif.Placement p )
+	{
+		var r = p.Rotation;
+		return new Transform( ToEngine( p.Translation ), Rotation.LookAt( new Vector3( r.M00, r.M10, r.M20 ), new Vector3( r.M02, r.M12, r.M22 ) ) );
 	}
 
 	/// <summary>The four strongest influences as byte indices and weights summing to 255.</summary>

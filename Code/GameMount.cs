@@ -227,6 +227,13 @@ public sealed class GameMount : BaseGameMount
 
 	internal bool Exists( string file ) => files.ContainsKey( file );
 
+	/// <summary>Every file in a folder and its sub-folders with the given extension, e.g. a creature's animations.</summary>
+	internal IEnumerable<string> FilesUnder( string folder, string extension )
+	{
+		var prefix = folder.TrimEnd( '\\' ) + "\\";
+		return files.Keys.Where( f => f.StartsWith( prefix, StringComparison.OrdinalIgnoreCase ) && f.EndsWith( extension, StringComparison.OrdinalIgnoreCase ) );
+	}
+
 	internal byte[] Read( string file ) =>
 		files.TryGetValue( file, out var archive ) ? archive.Read( file ) : throw new FileNotFoundException( file );
 
@@ -288,14 +295,19 @@ public sealed class GameMount : BaseGameMount
 	/// 0 solid, 1 alpha blended, 2 additive, 3 multiply. Alpha tested surfaces stay solid (foliage, fences, hair
 	/// sort better that way) unless they add or multiply.
 	/// </summary>
-	static int BlendMode( Nif.Surface surface )
+	internal static int BlendMode( Nif.Surface surface )
 	{
 		const int One = 0, Zero = 1, SourceColour = 2, DestinationColour = 4;
 		if ( !surface.AlphaBlend ) return 0;
 		int source = surface.BlendSource, destination = surface.BlendDestination;
 		if ( (source == DestinationColour && destination == Zero) || (source == Zero && destination == SourceColour) ) return 3;
 		if ( destination == One ) return 2;
-		return surface.AlphaTest ? 0 : 1;
+		if ( surface.AlphaTest ) return 0;
+
+		// Untextured unlit cards are the game's painted darkness (black fading to clear over doorways and corners).
+		// Multiplying gives the same darkening without needing to be sorted, so they can't flicker.
+		if ( surface.Unlit && surface.Diffuse is null ) return 3;
+		return 1;
 	}
 
 	/// <summary>Which way the normal maps' green channel points relative to the engine's. Flip if bumps look inverted.</summary>
