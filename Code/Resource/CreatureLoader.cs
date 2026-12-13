@@ -345,7 +345,10 @@ internal sealed class CreatureLoader( string skeleton, string[] parts, float siz
 		{
 			if ( bones[i].Collision is not { } collision || nif.ReadBody( collision ) is not { } body || body.Shapes.Count == 0 ) continue;
 
-			var physics = builder.AddBody( body.Mass * size * size * size, surface, bones[i].Name ).SetBindPose( BoneTransform( bones[i].Bind ) );
+			// Each part is made of what its collision is: a robot's limbs are metal, a radroach's shell organic
+			var made = body.Shapes.GroupBy( s => s.Material ).MaxBy( g => g.Count() ).Key;
+			var partSurface = Surface.FindByName( GameMount.SurfaceName( made ) ) ?? surface;
+			var physics = builder.AddBody( body.Mass * size * size * size, partSurface, bones[i].Name ).SetBindPose( BoneTransform( bones[i].Bind ) );
 			foreach ( var shape in body.Shapes )
 			{
 				switch ( shape.Kind )

@@ -468,4 +468,24 @@ public sealed class GameMount : BaseGameMount
 	}
 
 	internal static Vector3 ToEngine( Vector3 v ) => v * Scale;
+
+	/// <summary>
+	/// The s&amp;box surface for one of the game's Havok materials, so footsteps, impacts and bullet holes match what a
+	/// thing is made of. Materials from 32 on are the same materials again, as stairs.
+	/// </summary>
+	internal static string SurfaceName( uint havok ) => (havok % 32) switch
+	{
+		1 => "fabric",
+		2 or 18 => "dirt",
+		3 or 24 => "glass",
+		4 or 14 => "grass",
+		5 or 11 or 13 or 15 or 21 or 26 or 27 or 28 => "metal",
+		6 or 7 => "flesh",
+		8 => "water",
+		9 or 12 => "wood",
+		16 or 17 or 20 or 22 or 23 or 25 or 29 => "metal.sheet",
+		30 => "plastic",
+		31 => "rubber",
+		_ => "default",
+	};
 }

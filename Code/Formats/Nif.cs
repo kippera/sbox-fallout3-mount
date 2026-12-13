@@ -422,7 +422,7 @@ sealed class Nif
 	public enum ShapeKind { Capsule, Sphere, Box, Hull }
 
 	/// <summary>One solid of a rigid body, in the bone's own space and game units.</summary>
-	public readonly record struct Shape( ShapeKind Kind, Vector3 A, Vector3 B, float Radius, Vector3[] Points );
+	public readonly record struct Shape( ShapeKind Kind, Vector3 A, Vector3 B, float Radius, Vector3[] Points, uint Material = 0 );
 
 	/// <summary>The rigid body a collision object holds: its shapes and mass. Null if it has none.</summary>
 	public (List<Shape> Shapes, float Mass)? ReadBody( int collisionBlock )
@@ -452,36 +452,36 @@ sealed class Nif
 		{
 			case "bhkCapsuleShape":
 				{
-					r.UInt(); float radius = r.Float(); r.Skip( 8 );
+					uint material = r.UInt(); float radius = r.Float(); r.Skip( 8 );
 					var a = HavokPoint( ref r ); r.Float();
 					var b = HavokPoint( ref r );
-					shapes.Add( new Shape( ShapeKind.Capsule, place.Apply( a ), place.Apply( b ), radius * HavokScale * place.Scale, null ) );
+					shapes.Add( new Shape( ShapeKind.Capsule, place.Apply( a ), place.Apply( b ), radius * HavokScale * place.Scale, null, material ) );
 					break;
 				}
 			case "bhkSphereShape":
 				{
-					r.UInt(); float radius = r.Float();
-					shapes.Add( new Shape( ShapeKind.Sphere, place.Apply( Vector3.Zero ), default, radius * HavokScale * place.Scale, null ) );
+					uint material = r.UInt(); float radius = r.Float();
+					shapes.Add( new Shape( ShapeKind.Sphere, place.Apply( Vector3.Zero ), default, radius * HavokScale * place.Scale, null, material ) );
 					break;
 				}
 			case "bhkBoxShape":
 				{
-					r.UInt(); r.Float(); r.Skip( 8 );
+					uint material = r.UInt(); r.Float(); r.Skip( 8 );
 					var half = HavokPoint( ref r );
 					var corners = new Vector3[8];
 					for ( int i = 0; i < 8; i++ )
 						corners[i] = place.Apply( new Vector3( (i & 1) == 0 ? -half.x : half.x, (i & 2) == 0 ? -half.y : half.y, (i & 4) == 0 ? -half.z : half.z ) );
-					shapes.Add( new Shape( ShapeKind.Box, default, default, 0, corners ) );
+					shapes.Add( new Shape( ShapeKind.Box, default, default, 0, corners, material ) );
 					break;
 				}
 			case "bhkConvexVerticesShape":
 				{
-					r.UInt(); r.Float(); r.Skip( 24 );
+					uint material = r.UInt(); r.Float(); r.Skip( 24 );
 					int count = (int)r.UInt();
 					if ( count < 0 || count > 4096 ) return;
 					var points = new Vector3[count];
 					for ( int i = 0; i < count; i++ ) { points[i] = place.Apply( HavokPoint( ref r ) ); r.Float(); }
-					shapes.Add( new Shape( ShapeKind.Hull, default, default, 0, points ) );
+					shapes.Add( new Shape( ShapeKind.Hull, default, default, 0, points, material ) );
 					break;
 				}
 			case "bhkListShape":
@@ -507,6 +507,53 @@ sealed class Nif
 					break;
 				}
 		}
+	}
+
+	/// <summary>
+	/// The Havok material the file's collision is mostly made of (stone, metal, wood, glass...), weighted by how much
+	/// of it there is, or null if it has no collision. It is what the game picks footstep and impact sounds by.
+	/// </summary>
+	public uint? HavokMaterial()
+	{
+		var counts = new Dictionary<uint, int>();
+		void Add( uint material, int weight ) => counts[material] = counts.GetValueOrDefault( material ) + weight;
+
+		for ( int block = 0; block < Blocks.Length; block++ )
+		{
+			try
+			{
+				switch ( TypeOf( block ) )
+				{
+					case "bhkSphereShape" or "bhkCapsuleShape" or "bhkBoxShape" or "bhkConvexVerticesShape" or "bhkMultiSphereShape" or "bhkNiTriStripsShape":
+						Add( Open( block ).UInt(), 1 );
+						break;
+					case "hkPackedNiTriStripsData":
+						{
+							// Triangles, vertices, then sub-shapes: each a filter, its vertex count and its material
+							var r = Open( block );
+							int triangles = (int)r.UInt();
+							r.Skip( triangles * 8 );
+							int vertices = (int)r.UInt();
+							bool compressed = r.Byte() != 0;
+							r.Skip( vertices * (compressed ? 6 : 12) );
+							int parts = r.UShort();
+							for ( int i = 0; i < parts && i < 1024; i++ )
+							{
+								r.UInt();
+								int count = (int)r.UInt();
+								Add( r.UInt(), Math.Max( count, 1 ) );
+							}
+							break;
+						}
+				}
+			}
+			catch ( Exception )
+			{
+				// A block we can't read just doesn't count
+			}
+		}
+
+		return counts.Count > 0 ? counts.MaxBy( c => c.Value ).Key : null;
 	}
 
 	static Vector3 HavokPoint( ref Reader r ) => new Vector3( r.Float(), r.Float(), r.Float() ) * HavokScale;

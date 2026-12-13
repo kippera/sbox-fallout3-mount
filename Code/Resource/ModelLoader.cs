@@ -142,6 +142,9 @@ internal sealed class ModelLoader( string file, bool exact = false ) : ResourceL
 		// Purely see-through models (a light shaft, a glow) have nothing to collide with
 		if ( points.Count == 0 ) return builder.Create();
 
+		// Collision is made of what the game's collision is made of, so it sounds and marks right
+		if ( nif.HavokMaterial() is { } havok_ ) builder.WithSurface( GameMount.SurfaceName( havok_ ) );
+
 		builder.AddTraceMesh( points, pointIndices );
 		if ( exact )
 		{
