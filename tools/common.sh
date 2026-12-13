@@ -28,6 +28,13 @@ build_mount() {
 
 	# Shaders compile next to their source, then the compiled ones are gathered beside the assembly
 	find "$project/Assets" -name '*_c' -delete
+
+	# One shader per blend mode, made from the main one: a define picks the mode
+	for variant in "1 blend" "2 add" "3 multiply"; do
+		set -- $variant
+		sed "0,/#ifndef FALLOUT_BLEND/s//#define FALLOUT_BLEND $1\n#ifndef FALLOUT_BLEND/" "$project/Assets/shaders/fallout.shader" \
+			> "$project/Assets/shaders/fallout_$2.shader"
+	done
 	(cd "$sbox" && sbox_dotnet bin/managed/ShaderCompiler.dll -slang -assets "$project/Assets") 2>&1 \
 		| grep -v -E "NullStaticReferences|Source2Shutdown|ShutdownSource2Logging" || true
 	rm -rf "$out/Assets"

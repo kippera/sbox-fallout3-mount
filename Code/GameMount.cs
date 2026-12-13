@@ -263,7 +263,8 @@ public sealed class GameMount : BaseGameMount
 			if ( materials.TryGetValue( key, out var cached ) ) return cached;
 		}
 
-		var material = Material.Create( $"fallout3/material{key.GetHashCode():x8}", "shaders/fallout.shader" );
+		var shader = blend switch { 1 => "shaders/fallout_blend.shader", 2 => "shaders/fallout_add.shader", 3 => "shaders/fallout_multiply.shader", _ => "shaders/fallout.shader" };
+		var material = Material.Create( $"fallout3/material{key.GetHashCode():x8}", shader );
 		material.Set( "Color", LoadTexture( surface.Diffuse ) ?? Flat( "white", new Color32( 255, 255, 255, 255 ) ) );
 
 		// A missing normal map means a flat surface with no shine (its alpha is the specular mask)
@@ -274,7 +275,6 @@ public sealed class GameMount : BaseGameMount
 		material.Set( "Glow", LoadTexture( surface.Glow ) ?? Flat( "black", new Color32( 0, 0, 0, 255 ) ) );
 		material.Set( "EnvMask", LoadTexture( surface.EnvironmentMask ) ?? Flat( "white", new Color32( 255, 255, 255, 255 ) ) );
 
-		material.SetFeature( "F_BLEND", blend );
 		material.Set( "g_flAlphaCutoff", cutoff );
 		material.Set( "g_flAlpha", surface.Alpha );
 		material.Set( "g_flVertexAlpha", surface.VertexAlpha ? 1f : 0f );

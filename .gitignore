@@ -10,3 +10,4 @@ bin/
 *_c
 Mounts/*/thumbs/
 build/
+Assets/shaders/fallout_*.shader
