@@ -95,6 +95,9 @@ public sealed class CellArrival : Component
 
 	protected override void OnStart()
 	{
+		// Doors in this scene will want to know where they lead
+		GameMount.Current?.EnsureDoorIndex();
+
 		if ( Pending is not { } pending || !string.Equals( pending.Scene, ScenePath, StringComparison.OrdinalIgnoreCase ) ) return;
 		Pending = null;
 		arrival = (pending.Position, pending.Yaw);

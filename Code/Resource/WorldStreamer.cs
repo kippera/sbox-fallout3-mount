@@ -72,6 +72,7 @@ public sealed class WorldStreamer : Component
 	protected override void OnStart()
 	{
 		host = GameMount.Current;
+		host?.EnsureDoorIndex();
 		world = host?.World( World );
 		if ( world is null )
 		{

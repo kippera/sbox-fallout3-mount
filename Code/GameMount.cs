@@ -124,9 +124,6 @@ public sealed partial class GameMount : BaseGameMount
 		AddTrees( context );
 		AddWorlds( context );
 
-		// Which cell or world each load door is in, for the doors leading to it; read in the background, it takes a while
-		doorIndex = GameTask.RunInThreadAsync( IndexDoors );
-
 		IsMounted = files.Count > 0;
 		return Task.CompletedTask;
 	}
@@ -646,10 +643,21 @@ public sealed partial class GameMount : BaseGameMount
 	/// </summary>
 	internal string DoorScene( uint door )
 	{
+		EnsureDoorIndex();
 		if ( door == 0 || doorIndex is not { IsCompletedSuccessfully: true } done ) return null;
 		if ( !done.Result.Containers.TryGetValue( door, out var container ) ) return null;
 		if ( cellScenes.TryGetValue( container, out var scene ) ) return scene.Path;
 		return worldScenes.TryGetValue( container, out var world ) ? world.Path : null;
+	}
+
+	/// <summary>
+	/// Starts indexing which cell or world each load door is in, on a worker thread, the first time anything needs it.
+	/// Never during mounting: the task's completion is posted back to the thread that started it, and the context
+	/// mounting runs in is gone by then, which takes the whole game down.
+	/// </summary>
+	internal void EnsureDoorIndex()
+	{
+		if ( doorIndex is null && IsMounted ) doorIndex = GameTask.RunInThreadAsync( IndexDoors );
 	}
 
 	/// <summary>
