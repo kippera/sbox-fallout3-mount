@@ -94,6 +94,9 @@ internal sealed class CellScene( CellEntry cell ) : SceneLoader<GameMount>
 
 			light.LightColor = colour;
 			light.Shadows = shadowed++ < ShadowedLights;
+
+			// The game's lights don't scatter into the air. Dozens of them doing so turns a lit hall into white haze.
+			light.FogMode = Light.FogInfluence.Disabled;
 		}
 
 		AddCellLighting();
@@ -145,6 +148,7 @@ internal sealed class CellScene( CellEntry cell ) : SceneLoader<GameMount>
 		var light = fill.AddComponent<DirectionalLight>();
 		light.LightColor = directional * Math.Clamp( fade, 0f, 2f );
 		light.Shadows = false;
+		light.FogMode = Light.FogInfluence.Disabled;
 	}
 
 	/// <summary>
