@@ -15,6 +15,17 @@ sealed class Sequence
 	public string AccumRoot;
 
 	public Dictionary<string, Track> Tracks = new( StringComparer.OrdinalIgnoreCase );
+
+	/// <summary>Moments marked in the animation, such as "Hit" when an attack lands, in the sequence's own time.</summary>
+	public List<(float Time, string Text)> TextKeys = new();
+
+	/// <summary>When the first key with this text comes, in seconds from the start, if there is one.</summary>
+	public float? KeyTime( string text )
+	{
+		foreach ( var (time, key) in TextKeys )
+			if ( string.Equals( key?.Trim(), text, StringComparison.OrdinalIgnoreCase ) ) return MathF.Max( time - Start, 0f );
+		return null;
+	}
 }
 
 /// <summary>A bone's motion: positions and rotations at any time. Missing parts leave the bone's rest pose.</summary>
@@ -200,7 +211,7 @@ static class NifAnimation
 			}
 
 			r.Float(); // weight
-			r.Int(); // text keys
+			int textKeys = r.Int();
 			sequence.Cycle = (int)r.UInt();
 			r.Float(); // frequency
 			sequence.Start = r.Float();
@@ -210,6 +221,18 @@ static class NifAnimation
 
 			foreach ( var (node, interpolator) in controlled )
 				if ( ReadTrack( nif, interpolator ) is { } track ) sequence.Tracks[node] = track;
+
+			if ( nif.TypeOf( textKeys ) == "NiTextKeyExtraData" )
+			{
+				var keys = nif.Open( textKeys );
+				keys.Int(); // name
+				int keyCount = (int)keys.UInt();
+				for ( int i = 0; i < keyCount && i < 1024; i++ )
+				{
+					float time = keys.Float();
+					sequence.TextKeys.Add( (time, nif.String( keys.Int() )) );
+				}
+			}
 
 			return sequence;
 		}

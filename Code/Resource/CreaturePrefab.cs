@@ -1,0 +1,168 @@
+using Fallout.Formats;
+using Sandbox.Npcs;
+using Sandbox.Npcs.Layers;
+
+namespace Fallout;
+
+/// <summary>The numbers a creature record gives its AI: health, attack damage, and the AI data (AIDT) fields.</summary>
+internal readonly record struct CreatureStats( string Title, int Health, int Damage, int Aggression, int Confidence, int AggroRadius );
+
+/// <summary>
+/// A creature as a spawnable NPC: its model, with walking, running and attacking taken from the creature's own
+/// animations, and how it fights from its record. Speeds are how far the walk and run animations carry the
+/// creature, the way the game moves them.
+/// </summary>
+internal sealed class CreaturePrefab( string modelPath, string skeleton, float size, CreatureStats stats ) : ResourceLoader<GameMount>
+{
+	protected override object Load()
+	{
+		if ( Model.Load( modelPath ) is not { IsError: false } model ) return null;
+
+		var folder = skeleton[..Math.Max( skeleton.LastIndexOf( '\\' ), 0 )];
+		var animations = new Dictionary<string, string>( StringComparer.OrdinalIgnoreCase );
+		foreach ( var file in Host.FilesUnder( folder, ".kf" ) )
+			animations[System.IO.Path.ChangeExtension( file[(folder.Length + 1)..], null ).Replace( '\\', '_' ).ToLowerInvariant()] = file;
+
+		// The plain version of a motion, or the one filed under locomotion
+		string Find( string name ) =>
+			animations.ContainsKey( name ) ? name : animations.ContainsKey( $"locomotion_{name}" ) ? $"locomotion_{name}" : null;
+
+		var idle = Find( "mtidle" );
+		var walk = Find( "mtforward" );
+		var run = Find( "mtfastforward" );
+		if ( idle is null || (walk is null && run is null) ) return null;
+
+		float? Measure( string name ) => name is null ? null : Speed( animations[name] );
+		float walkSpeed = Measure( walk ) ?? 60f;
+		float runSpeed = Measure( run ) ?? walkSpeed * 2.5f;
+		if ( walk is null ) walkSpeed = runSpeed * 0.5f;
+		if ( runSpeed < walkSpeed ) runSpeed = walkSpeed;
+
+		var bounds = model.Bounds;
+		var title = stats.Title;
+		var builder = new PrefabBuilder().WithName( Path ).WithMetadata( "Title", title )
+			.WithMetadata( "Group", Host.Title ).WithMetadata( "PreviewModel", modelPath );
+
+		using ( builder.Scope() )
+		{
+			Game.ActiveScene.Enabled = false;
+
+			var go = new GameObject( true, title ) { NetworkMode = NetworkMode.Object };
+
+			// The model faces the game's forward (+Y); the body is turned so that's the NPC's forward
+			var hull = go.AddComponent<BoxCollider>();
+			hull.Center = new Vector3( bounds.Center.y, -bounds.Center.x, bounds.Center.z );
+			hull.Scale = new Vector3( bounds.Size.y, bounds.Size.x, bounds.Size.z ) * 0.9f;
+
+			var body = go.AddComponent<Rigidbody>();
+			body.Locking = new() { Pitch = true, Roll = true };
+			body.EnableImpactDamage = false;
+			body.MotionEnabled = false;
+
+			float across = MathF.Min( bounds.Size.x, bounds.Size.y );
+			var agent = go.AddComponent<NavMeshAgent>();
+			agent.Height = Math.Clamp( bounds.Maxs.z, 16f, 96f );
+			agent.Radius = Math.Clamp( across * 0.5f, 8f, 32f );
+			agent.MaxSpeed = runSpeed;
+			agent.UpdateRotation = false;
+
+			var navigation = go.AddComponent<NavigationLayer>();
+			navigation.WalkSpeed = walkSpeed;
+			navigation.RunSpeed = runSpeed;
+
+			go.AddComponent<AnimationLayer>();
+
+			// The game's aggro radius is how close something must come before the creature goes for it
+			var senses = go.AddComponent<SensesLayer>();
+			senses.SightRange = stats.AggroRadius > 0 ? Math.Clamp( stats.AggroRadius * GameMount.Scale, 300f, 2500f ) : 1500f;
+			senses.FieldOfView = 160;
+			senses.HearingRange = 800;
+
+			go.AddComponent<BaseNpcInventory>();
+
+			var visual = new GameObject( go, true, "Body" );
+			visual.LocalRotation = Rotation.FromYaw( -90 );
+			var renderer = visual.AddComponent<SkinnedModelRenderer>();
+			renderer.Model = model;
+			renderer.UseAnimGraph = false;
+
+			var creature = go.AddComponent<CreatureNpc>();
+			creature.DisplayName = title;
+			creature.Faction = Factions.Monster;
+			creature.Renderer = renderer;
+			creature.Health = creature.MaxHealth = Math.Max( stats.Health, 1 );
+			creature.EyeHeight = MathF.Max( bounds.Maxs.z * 0.85f, 8f );
+			creature.IdleBehaviour = BaseCombatNpc.IdleBehaviours.Patrol;
+			creature.PatrolRadius = 400;
+			creature.Aggression = stats.Aggression;
+			creature.Confidence = stats.Confidence;
+			creature.IdleMotion = idle;
+			creature.WalkMotion = walk;
+			creature.RunMotion = run;
+			creature.RecoilMotion = Find( "h2hrecoil" );
+			creature.RunThreshold = (walkSpeed + runSpeed) * 0.5f;
+
+			AddAttack( go, creature, animations, bounds );
+		}
+
+		return builder.Create();
+	}
+
+	/// <summary>The creature's melee attacks, if its animations have any: every left, right, forward and power attack.</summary>
+	void AddAttack( GameObject go, CreatureNpc creature, Dictionary<string, string> animations, BBox bounds )
+	{
+		var weapon = new GameObject( go, true, "Attack" ).AddComponent<CreatureAttack>();
+
+		foreach ( var (name, file) in animations.OrderBy( a => a.Key, StringComparer.OrdinalIgnoreCase ) )
+		{
+			// Attacks aimed up or down need aiming the engine doesn't do
+			if ( !name.StartsWith( "h2hattack" ) || name.Contains( "up" ) || name.Contains( "down" ) ) continue;
+			if ( Read( file ) is not { } sequence ) continue;
+
+			float length = MathF.Max( sequence.Stop - sequence.Start, 0.1f );
+			if ( name.Contains( "power" ) ) weapon.Power.Add( weapon.Motions.Count );
+			weapon.Motions.Add( name );
+			weapon.Lengths.Add( length );
+			weapon.HitTimes.Add( sequence.KeyTime( "Hit" ) ?? length * 0.5f );
+		}
+
+		if ( weapon.Motions.Count == 0 )
+		{
+			weapon.GameObject.Destroy();
+			return;
+		}
+
+		// Reach from the creature's middle: the half of it in front, plus the swing
+		float front = MathF.Max( bounds.Maxs.y, 8f );
+		weapon.Reach = front + 24f;
+		weapon.Damage = Math.Max( stats.Damage, 1 );
+		weapon.UsesAmmo = false;
+		weapon.UsesClips = false;
+		weapon.PrimaryDelay = 0.3f;
+		weapon.Npc = new() { MaxRange = weapon.Reach + 16f, BurstMin = 1, BurstMax = 1, RestMin = 0.2f, RestMax = 0.6f, CanBePickedUp = false };
+		creature.Weapon = weapon;
+	}
+
+	/// <summary>How fast an animation carries the creature, in inches per second: the movement on its root bone.</summary>
+	float? Speed( string file )
+	{
+		if ( Read( file ) is not { } sequence ) return null;
+
+		var root = sequence.AccumRoot ?? "Bip01";
+		if ( !sequence.Tracks.TryGetValue( root, out var track ) ) return null;
+
+		float length = sequence.Stop - sequence.Start;
+		if ( length <= 0.01f ) return null;
+		if ( track.Sample( sequence.Start ).Item1 is not { } from || track.Sample( sequence.Stop ).Item1 is not { } to ) return null;
+
+		float distance = (to - from).WithZ( 0 ).Length;
+		if ( distance < 1f ) return null;
+		return distance / length * GameMount.Scale * size;
+	}
+
+	Sequence Read( string file )
+	{
+		try { return NifAnimation.Read( new Nif( Host.Read( file ) ) ); }
+		catch ( Exception e ) { Log.Warning( e, $"Couldn't read animation {file}" ); return null; }
+	}
+}

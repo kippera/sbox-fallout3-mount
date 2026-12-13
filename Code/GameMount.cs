@@ -161,6 +161,18 @@ public sealed class GameMount : BaseGameMount
 				if ( !names.Add( name ) ) { name = Slug( record.String( "EDID" ) ?? $"{record.FormId:x8}" ); names.Add( name ); }
 
 				context.Add( ResourceType.Model, $"creatures/{name}", new CreatureLoader( skeleton, parts.ToArray(), size ) );
+
+				// And as an NPC, fighting the way its record says
+				var data = record.Field( "DATA" );
+				var ai = record.Field( "AIDT" );
+				var stats = new CreatureStats(
+					title,
+					data is { Length: >= 6 } ? BitConverter.ToInt16( data, 4 ) : 20,
+					data is { Length: >= 10 } ? BitConverter.ToInt16( data, 8 ) : 5,
+					ai is { Length: >= 1 } ? ai[0] : 1,
+					ai is { Length: >= 2 } ? ai[1] : 2,
+					ai is { Length: >= 20 } && ai[14] != 0 ? BitConverter.ToInt32( ai, 16 ) : 0 );
+				context.Add( ResourceType.PrefabFile, $"npcs/{name}.prefab", new CreaturePrefab( $"mount://fallout3/creatures/{name}.vmdl", skeleton, size, stats ) );
 			}
 		}
 	}
