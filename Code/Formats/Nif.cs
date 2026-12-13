@@ -541,10 +541,25 @@ sealed class Nif
 		public float Environment { get; set; }
 
 		public bool VertexColors { get; set; }
+
+		/// <summary>The material's own opacity, multiplied into the texture's alpha.</summary>
+		public float Alpha { get; set; } = 1f;
+
+		/// <summary>The shader takes opacity from the vertex colours' alpha too (soft edges on cards and fading geometry).</summary>
+		public bool VertexAlpha { get; set; }
+
+		/// <summary>Drawn without lighting, at its texture's own brightness (fog and light-shaft cards, screens).</summary>
+		public bool Unlit { get; set; }
+
+		/// <summary>
+		/// Opacity by viewing angle, for unlit cards: from the start opacity when seen at the start angle's cosine to the
+		/// stop opacity at the stop angle's, so a shaft of light fades out when seen edge on.
+		/// </summary>
+		public Vector4 Falloff { get; set; } = new( 1, 0, 1, 1 );
 	}
 
 	// BSShaderPPLightingProperty flags
-	const uint ShaderSpecular = 1u << 0, ShaderEnvironment = 1u << 7;
+	const uint ShaderSpecular = 1u << 0, ShaderVertexAlpha = 1u << 3, ShaderEnvironment = 1u << 7;
 	const uint Shader2VertexColors = 1u << 5;
 
 	/// <summary>What a shape's properties say about how to draw it.</summary>
@@ -573,6 +588,7 @@ sealed class Nif
 						if ( Slot( 2 ) is { } glow && glow.EndsWith( "_g.dds", StringComparison.OrdinalIgnoreCase ) ) surface.Glow ??= glow;
 
 						surface.Specular = (flags & ShaderSpecular) != 0;
+						surface.VertexAlpha = (flags & ShaderVertexAlpha) != 0;
 						surface.VertexColors = (flags2 & Shader2VertexColors) != 0;
 						if ( (flags & ShaderEnvironment) != 0 && Slot( 4 ) is not null )
 						{
@@ -585,9 +601,13 @@ sealed class Nif
 					{
 						hasShader = true;
 						var r = Open( property );
-						var (_, flags2, _) = ReadShaderProperty( ref r );
+						var (noLightFlags, flags2, _) = ReadShaderProperty( ref r );
 						r.UInt(); // texture clamp mode
 						surface.Diffuse ??= NullIfEmpty( r.SizedString() );
+						surface.VertexAlpha = (noLightFlags & ShaderVertexAlpha) != 0;
+						surface.Unlit = true;
+						if ( Blocks[property].Offset + Blocks[property].Size - r.Position >= 16 )
+							surface.Falloff = new Vector4( r.Float(), r.Float(), r.Float(), r.Float() );
 						surface.VertexColors = (flags2 & Shader2VertexColors) != 0;
 						break;
 					}
@@ -601,7 +621,7 @@ sealed class Nif
 						surface.SpecularColor = new Vector3( r.Float(), r.Float(), r.Float() );
 						var emissive = new Vector3( r.Float(), r.Float(), r.Float() );
 						surface.Glossiness = r.Float();
-						r.Float(); // alpha
+						surface.Alpha = Math.Clamp( r.Float(), 0f, 1f );
 						float multiplier = Blocks[property].Size >= 48 ? r.Float() : 1f;
 						surface.Emissive = emissive * multiplier;
 						break;
@@ -627,8 +647,11 @@ sealed class Nif
 			}
 		}
 
-		// Old-style models without a Bethesda shader always use their vertex colours
-		if ( !hasShader ) surface.VertexColors = true;
+		// Old-style models without a Bethesda shader always use their vertex colours, alpha included
+		if ( !hasShader ) surface.VertexColors = surface.VertexAlpha = true;
+
+		// An unlit card with no texture is coloured entirely by its vertices
+		if ( surface.Unlit && surface.Diffuse is null ) surface.VertexColors = surface.VertexAlpha = true;
 		return surface;
 	}
 

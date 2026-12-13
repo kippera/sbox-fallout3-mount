@@ -249,7 +249,7 @@ public sealed class GameMount : BaseGameMount
 		int blend = BlendMode( surface );
 		float cutoff = surface.AlphaTest ? Math.Max( surface.AlphaThreshold, 0.02f ) : blend == 0 && surface.AlphaBlend ? 0.5f : 0f;
 		var key = $"{surface.Diffuse}|{surface.Normal}|{surface.Glow}|{surface.EnvironmentMask}|{cutoff:0.00}|{surface.Specular}|" +
-			$"{surface.SpecularColor}|{surface.Glossiness:0.#}|{surface.Emissive}|{surface.Environment:0.##}|{surface.VertexColors}|{blend}";
+			$"{surface.SpecularColor}|{surface.Glossiness:0.#}|{surface.Emissive}|{surface.Environment:0.##}|{surface.VertexColors}|{blend}|{surface.Alpha:0.00}|{surface.VertexAlpha}|{surface.Unlit}|{surface.Falloff}";
 
 		lock ( materials )
 		{
@@ -268,6 +268,10 @@ public sealed class GameMount : BaseGameMount
 
 		material.SetFeature( "F_BLEND", blend );
 		material.Set( "g_flAlphaCutoff", cutoff );
+		material.Set( "g_flAlpha", surface.Alpha );
+		material.Set( "g_flVertexAlpha", surface.VertexAlpha ? 1f : 0f );
+		material.Set( "g_flUnlit", surface.Unlit ? 1f : 0f );
+		material.Set( "g_vFalloff", surface.Falloff );
 		material.Set( "g_flSpecular", surface.Specular ? 1f : 0f );
 		material.Set( "g_vSpecularColor", surface.SpecularColor );
 		material.Set( "g_flGlossiness", surface.Glossiness );

@@ -93,23 +93,50 @@ float3 g_vSpecularColor < Default3( 1.0, 1.0, 1.0 ); >;
 float3 g_vEmissive < Default3( 0.0, 0.0, 0.0 ); >;
 float g_flEnvironment < Default( 0.0 ); Range( 0.0, 4.0 ); >;
 float g_flVertexColors < Default( 0.0 ); Range( 0.0, 1.0 ); >;
+float g_flAlpha < Default( 1.0 ); Range( 0.0, 1.0 ); >;
+float g_flVertexAlpha < Default( 0.0 ); Range( 0.0, 1.0 ); >;
+float g_flUnlit < Default( 0.0 ); Range( 0.0, 1.0 ); >;
+float4 g_vFalloff < Default4( 1.0, 0.0, 1.0, 1.0 ); >;
 float g_flNormalGreen < Default( 1.0 ); Range( -1.0, 1.0 ); >;
 
 [shader( "pixel" )] float4 MainPs( PixelInput i ) : SV_Target0
 {
 	float2 uv = i.vTextureCoords.xy;
 	float4 texel = g_tColor.Sample( g_sSurface, uv );
+
+	// Opacity as the game works it out: texture alpha times the material's alpha times, if asked, vertex alpha
+	texel.a *= g_flAlpha * lerp( 1.0, i.vVertexColor.a, g_flVertexAlpha );
+
+	// Unlit cards fade with the angle they're seen at: start/stop are cosines, with an opacity for each
+	if ( g_flUnlit > 0.5 )
+	{
+		float facing = abs( dot( normalize( i.vNormalWs ), normalize( -i.vPositionWithOffsetWs ) ) );
+		float span = g_vFalloff.y - g_vFalloff.x;
+		float t = abs( span ) > 0.0001 ? saturate( ( facing - g_vFalloff.x ) / span ) : 0.0;
+		texel.a *= lerp( g_vFalloff.z, g_vFalloff.w, t );
+	}
+
 	clip( texel.a - g_flAlphaCutoff );
 
 #if ( S_BLEND == 3 )
 	// Darken what's behind by the texture, fading back to no change where it's transparent
 	return float4( lerp( float3( 1, 1, 1 ), texel.rgb, texel.a ), 1 );
 #elif ( S_BLEND == 2 )
-	float3 added = texel.rgb * texel.a * lerp( float3( 1, 1, 1 ), i.vVertexColor.rgb * i.vVertexColor.a, g_flVertexColors );
+	float3 added = texel.rgb * texel.a * lerp( float3( 1, 1, 1 ), i.vVertexColor.rgb, g_flVertexColors );
 	return float4( added, 1 );
 #endif
 
 	float3 albedo = texel.rgb * lerp( float3( 1, 1, 1 ), i.vVertexColor.rgb, g_flVertexColors );
+
+	// Unlit surfaces show their texture as it is
+	if ( g_flUnlit > 0.5 )
+	{
+#if ( S_BLEND == 1 )
+		return float4( albedo, texel.a );
+#else
+		return float4( albedo, 1 );
+#endif
+	}
 
 	float4 bump = g_tNormal.Sample( g_sSurface, uv );
 	float3 tangentNormal = bump.rgb * 2.0 - 1.0;
@@ -134,7 +161,7 @@ float g_flNormalGreen < Default( 1.0 ); Range( -1.0, 1.0 ); >;
 	m.AmbientOcclusion = 1;
 	m.TintMask = 1;
 #if ( S_BLEND == 1 )
-	m.Opacity = texel.a * lerp( 1.0, i.vVertexColor.a, g_flVertexColors );
+	m.Opacity = texel.a;
 #else
 	m.Opacity = 1;
 #endif
