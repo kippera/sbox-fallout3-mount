@@ -14,7 +14,7 @@ internal readonly record struct CreatureStats( string Title, int Health, int Dam
 /// </summary>
 internal readonly record struct WeaponStats( string Name, int AnimType, float Damage, float Rate, int Clip, float MinRange, float MaxRange,
 	float Spread, float Speed, Color Color, float SplashRadius, float SplashDamage, bool Automatic = false, float ReloadTime = 0f, float Gravity = 0f,
-	WeaponEffects Effects = null )
+	WeaponEffects Effects = null, PlayerWeapon Player = null )
 {
 	/// <summary>The animation set the game plays for this kind of weapon, by its animation type.</summary>
 	public string Prefix => AnimType switch

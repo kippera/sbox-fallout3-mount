@@ -119,6 +119,7 @@ public sealed partial class GameMount : BaseGameMount
 		AddSoundFiles( context );
 		OpenMasters();
 		AddCreatures( context );
+		AddWeapons( context );
 		AddCells( context );
 		AddTrees( context );
 		AddWorlds( context );
@@ -199,104 +200,219 @@ public sealed partial class GameMount : BaseGameMount
 		{
 			if ( type != "CNTO" || data.Length < 4 ) continue;
 			if ( Form( file, BitConverter.ToUInt32( data, 0 ) ) is not { Record.Type: "WEAP" } weaponForm ) continue;
-			var (weaponFile, weapon) = weaponForm;
-
-			var dnam = weapon.Field( "DNAM" );
-			var stats = weapon.Field( "DATA" );
-			if ( dnam is not { Length: >= 68 } || stats is not { Length: >= 15 } ) continue;
-
-			uint Ref( EsmFile owner, EsmRecord record, string field, int offset = 0 ) =>
-				record.Field( field ) is { } bytes && bytes.Length >= offset + 4 ? owner.Global( BitConverter.ToUInt32( bytes, offset ) ) : 0;
-
-			bool automatic = (dnam[12] & 0x02) != 0;
-			float reload = dnam.Length >= 96 ? BitConverter.ToSingle( dnam, 92 ) : 0f;
-			float speed = 0, splashRadius = 0, splashDamage = 0, gravity = 0;
-			var color = Color.White;
-			bool lit = false;
-			int kind = -1;
-
-			// Firing: the 3D shot sound, or for guns that only loop (the minigun's spin) that loop
-			uint fireSound = Ref( weaponFile, weapon, "SNAM" );
-			if ( fireSound == 0 ) fireSound = Ref( weaponFile, weapon, "NAM7" );
-			var effects = new WeaponEffects { FireSound = fireSound };
-
-			if ( Form( weaponFile, BitConverter.ToUInt32( dnam, 36 ) ) is { Record.Type: "PROJ" } projectileForm
-				&& projectileForm.Record.Field( "DATA" ) is { Length: >= 52 } shot )
-			{
-				var (projectileFile, projectile) = projectileForm;
-				kind = BitConverter.ToUInt16( shot, 2 );
-				float flies = BitConverter.ToSingle( shot, 8 );
-				gravity = BitConverter.ToSingle( shot, 4 );
-
-				// Beams hit at once; everything else flies, as in the game
-				if ( kind != 4 && flies > 0 ) speed = flies * Scale;
-
-				if ( Form( projectileFile, BitConverter.ToUInt32( shot, 20 ) ) is { Record.Type: "LIGH" } flash && flash.Record.Field( "DATA" ) is { Length: >= 11 } light )
-				{
-					color = new Color32( light[8], light[9], light[10] ).ToColor();
-					lit = true;
-				}
-
-				effects.Beam = kind == 4;
-				effects.ProjectileModel = EffectModelPath( projectile.String( "MODL" ) );
-				effects.MuzzleModel = EffectModelPath( projectile.String( "NAM1" ) );
-				effects.TracerChance = BitConverter.ToSingle( shot, 24 );
-				effects.ProjectileSound = projectileFile.Global( BitConverter.ToUInt32( shot, 40 ) );
-				effects.MuzzleTime = Math.Clamp( BitConverter.ToSingle( shot, 44 ), 0.02f, 1f );
-				effects.FadeTime = Math.Clamp( BitConverter.ToSingle( shot, 48 ), 0.05f, 2f );
-
-				if ( Form( projectileFile, BitConverter.ToUInt32( shot, 36 ) ) is { Record.Type: "EXPL" } explosionForm && explosionForm.Record.Field( "DATA" ) is { Length: >= 20 } burst )
-				{
-					var (explosionFile, explosion) = explosionForm;
-					splashDamage = BitConverter.ToSingle( burst, 4 );
-					splashRadius = BitConverter.ToSingle( burst, 8 ) * Scale;
-					if ( !float.IsFinite( splashRadius ) || splashRadius <= 0 || splashRadius > 2000 ) splashRadius = splashDamage = 0;
-
-					effects.ExplosionModel = EffectModelPath( explosion.String( "MODL" ) );
-					effects.ExplosionSound = explosionFile.Global( BitConverter.ToUInt32( burst, 16 ) );
-					if ( burst.Length >= 36 ) effects.ExplosionSound2 = explosionFile.Global( BitConverter.ToUInt32( burst, 32 ) );
-					if ( Form( explosionFile, BitConverter.ToUInt32( burst, 12 ) ) is { Record.Type: "LIGH" } blast && blast.Record.Field( "DATA" ) is { Length: >= 11 } glow )
-						effects.ExplosionLight = new Color32( glow[8], glow[9], glow[10] ).ToColor();
-				}
-			}
-
-			// What a hit leaves on each kind of surface: IPDS lists one IPCT per material, each a model and a sound
-			if ( Form( weaponFile, weapon.Field( "INAM" ) is { Length: >= 4 } inam ? BitConverter.ToUInt32( inam, 0 ) : 0 ) is { Record.Type: "IPDS" } setForm
-				&& setForm.Record.Field( "DATA" ) is { Length: >= 40 } set )
-			{
-				int slots = Math.Min( set.Length / 4, 12 );
-				effects.ImpactModels = new string[slots];
-				effects.ImpactSounds = new uint[slots];
-				for ( int i = 0; i < slots; i++ )
-				{
-					if ( Form( setForm.File, BitConverter.ToUInt32( set, i * 4 ) ) is not { Record.Type: "IPCT" } impactForm ) continue;
-					var (impactFile, impact) = impactForm;
-					effects.ImpactModels[i] = EffectModelPath( impact.String( "MODL" ) );
-					effects.ImpactSounds[i] = Ref( impactFile, impact, "SNAM" );
-					if ( impact.Field( "DATA" ) is { Length: >= 4 } timing ) effects.ImpactTime = Math.Clamp( BitConverter.ToSingle( timing, 0 ), 0.1f, 3f );
-				}
-			}
-
-			// Flamers name no light: give the flame a fire colour rather than white
-			if ( kind == 8 && !lit ) color = new Color( 1f, 0.55f, 0.15f );
-			effects.MuzzleLight = color;
-
-			list.Add( new WeaponStats(
-				weapon.String( "EDID" ) ?? $"{weapon.FormId:x8}",
-				(int)BitConverter.ToUInt32( dnam, 0 ),
-				BitConverter.ToInt16( stats, 12 ),
-				BitConverter.ToSingle( dnam, 64 ),
-				stats[14],
-				BitConverter.ToSingle( dnam, 44 ) * Scale,
-				BitConverter.ToSingle( dnam, 48 ) * Scale,
-				BitConverter.ToSingle( dnam, 20 ),
-				speed, color, splashRadius, splashDamage,
-				Automatic: automatic,
-				ReloadTime: float.IsFinite( reload ) && reload > 0 ? reload : 0f,
-				Gravity: float.IsFinite( gravity ) ? gravity : 0f,
-				Effects: effects ) );
+			if ( ReadWeapon( weaponForm.File, weaponForm.Record ) is { } stats ) list.Add( stats );
 		}
 		return list.ToArray();
+	}
+
+	/// <summary>
+	/// One weapon record (WEAP) with what anyone fighting with it needs: damage, fire rate, ranges, spread; from its
+	/// projectile how fast the shot flies, its colour, model and explosion; the sounds and effects of firing and
+	/// hitting; and for the player, its models, ammo, reload and sights. References resolve in the owning files.
+	/// </summary>
+	internal WeaponStats? ReadWeapon( EsmFile weaponFile, EsmRecord weapon )
+	{
+		var dnam = weapon.Field( "DNAM" );
+		var stats = weapon.Field( "DATA" );
+		if ( dnam is not { Length: >= 68 } || stats is not { Length: >= 15 } ) return null;
+
+		uint Ref( EsmFile owner, EsmRecord record, string field, int offset = 0 ) =>
+			record.Field( field ) is { } bytes && bytes.Length >= offset + 4 ? owner.Global( BitConverter.ToUInt32( bytes, offset ) ) : 0;
+
+		bool automatic = (dnam[12] & 0x02) != 0;
+		float reload = dnam.Length >= 96 ? BitConverter.ToSingle( dnam, 92 ) : 0f;
+		float speed = 0, splashRadius = 0, splashDamage = 0, gravity = 0;
+		var color = Color.White;
+		bool lit = false;
+		int kind = -1;
+
+		// Firing: the 3D shot sound, or for guns that only loop (the minigun's spin) that loop
+		uint fireSound = Ref( weaponFile, weapon, "SNAM" );
+		if ( fireSound == 0 ) fireSound = Ref( weaponFile, weapon, "NAM7" );
+		var effects = new WeaponEffects { FireSound = fireSound };
+
+		if ( Form( weaponFile, BitConverter.ToUInt32( dnam, 36 ) ) is { Record.Type: "PROJ" } projectileForm
+			&& projectileForm.Record.Field( "DATA" ) is { Length: >= 52 } shot )
+		{
+			var (projectileFile, projectile) = projectileForm;
+			kind = BitConverter.ToUInt16( shot, 2 );
+			float flies = BitConverter.ToSingle( shot, 8 );
+			gravity = BitConverter.ToSingle( shot, 4 );
+
+			// Beams hit at once; everything else flies, as in the game
+			if ( kind != 4 && flies > 0 ) speed = flies * Scale;
+
+			if ( Form( projectileFile, BitConverter.ToUInt32( shot, 20 ) ) is { Record.Type: "LIGH" } flash && flash.Record.Field( "DATA" ) is { Length: >= 11 } light )
+			{
+				color = new Color32( light[8], light[9], light[10] ).ToColor();
+				lit = true;
+			}
+
+			effects.Beam = kind == 4;
+			effects.ProjectileModel = EffectModelPath( projectile.String( "MODL" ) );
+			effects.MuzzleModel = EffectModelPath( projectile.String( "NAM1" ) );
+			effects.TracerChance = BitConverter.ToSingle( shot, 24 );
+			effects.ProjectileSound = projectileFile.Global( BitConverter.ToUInt32( shot, 40 ) );
+			effects.MuzzleTime = Math.Clamp( BitConverter.ToSingle( shot, 44 ), 0.02f, 1f );
+			effects.FadeTime = Math.Clamp( BitConverter.ToSingle( shot, 48 ), 0.05f, 2f );
+
+			if ( Form( projectileFile, BitConverter.ToUInt32( shot, 36 ) ) is { Record.Type: "EXPL" } explosionForm && explosionForm.Record.Field( "DATA" ) is { Length: >= 20 } burst )
+			{
+				var (explosionFile, explosion) = explosionForm;
+				splashDamage = BitConverter.ToSingle( burst, 4 );
+				splashRadius = BitConverter.ToSingle( burst, 8 ) * Scale;
+				if ( !float.IsFinite( splashRadius ) || splashRadius <= 0 || splashRadius > 2000 ) splashRadius = splashDamage = 0;
+
+				effects.ExplosionModel = EffectModelPath( explosion.String( "MODL" ) );
+				effects.ExplosionSound = explosionFile.Global( BitConverter.ToUInt32( burst, 16 ) );
+				if ( burst.Length >= 36 ) effects.ExplosionSound2 = explosionFile.Global( BitConverter.ToUInt32( burst, 32 ) );
+				if ( Form( explosionFile, BitConverter.ToUInt32( burst, 12 ) ) is { Record.Type: "LIGH" } blast && blast.Record.Field( "DATA" ) is { Length: >= 11 } glow )
+					effects.ExplosionLight = new Color32( glow[8], glow[9], glow[10] ).ToColor();
+			}
+		}
+
+		// What a hit leaves on each kind of surface: IPDS lists one IPCT per material, each a model and a sound
+		if ( Form( weaponFile, weapon.Field( "INAM" ) is { Length: >= 4 } inam ? BitConverter.ToUInt32( inam, 0 ) : 0 ) is { Record.Type: "IPDS" } setForm
+			&& setForm.Record.Field( "DATA" ) is { Length: >= 40 } set )
+		{
+			int slots = Math.Min( set.Length / 4, 12 );
+			effects.ImpactModels = new string[slots];
+			effects.ImpactSounds = new uint[slots];
+			for ( int i = 0; i < slots; i++ )
+			{
+				if ( Form( setForm.File, BitConverter.ToUInt32( set, i * 4 ) ) is not { Record.Type: "IPCT" } impactForm ) continue;
+				var (impactFile, impact) = impactForm;
+				effects.ImpactModels[i] = EffectModelPath( impact.String( "MODL" ) );
+				effects.ImpactSounds[i] = Ref( impactFile, impact, "SNAM" );
+				if ( impact.Field( "DATA" ) is { Length: >= 4 } timing ) effects.ImpactTime = Math.Clamp( BitConverter.ToSingle( timing, 0 ), 0.1f, 3f );
+			}
+		}
+
+		// Flamers name no light: give the flame a fire colour rather than white
+		if ( kind == 8 && !lit ) color = new Color( 1f, 0.55f, 0.15f );
+		effects.MuzzleLight = color;
+
+		return new WeaponStats(
+			weapon.String( "EDID" ) ?? $"{weapon.FormId:x8}",
+			(int)BitConverter.ToUInt32( dnam, 0 ),
+			BitConverter.ToInt16( stats, 12 ),
+			BitConverter.ToSingle( dnam, 64 ),
+			stats[14],
+			BitConverter.ToSingle( dnam, 44 ) * Scale,
+			BitConverter.ToSingle( dnam, 48 ) * Scale,
+			BitConverter.ToSingle( dnam, 20 ),
+			speed, color, splashRadius, splashDamage,
+			Automatic: automatic,
+			ReloadTime: float.IsFinite( reload ) && reload > 0 ? reload : 0f,
+			Gravity: float.IsFinite( gravity ) ? gravity : 0f,
+			Effects: effects,
+			Player: ReadPlayerWeapon( weaponFile, weapon, dnam ) );
+	}
+
+	/// <summary>
+	/// What the player's copy of a weapon needs beyond its numbers: its name, the model on the ground and the one in
+	/// first person (WNAM, a static), its ammo, the reload it plays (DNAM byte 15: A, B, C...), how far the sights
+	/// zoom (DNAM 28), and its first-person sounds (the 2D shot, dry fire, idle hum, equip and unequip).
+	/// </summary>
+	PlayerWeapon ReadPlayerWeapon( EsmFile file, EsmRecord weapon, byte[] dnam )
+	{
+		uint Ref( string field ) => weapon.Field( field ) is { Length: >= 4 } bytes ? file.Global( BitConverter.ToUInt32( bytes, 0 ) ) : 0;
+
+		string firstPerson = null;
+		if ( Form( file, weapon.Field( "WNAM" ) is { Length: >= 4 } wnam ? BitConverter.ToUInt32( wnam, 0 ) : 0 ) is { } stat )
+			firstPerson = stat.Record.String( "MODL" );
+
+		string ammo = null;
+		if ( Form( file, weapon.Field( "NAM0" ) is { Length: >= 4 } nam0 ? BitConverter.ToUInt32( nam0, 0 ) : 0 ) is { } ammoForm )
+			ammo = ammoForm.Record.String( "FULL" ) ?? ammoForm.Record.String( "EDID" );
+
+		return new PlayerWeapon
+		{
+			Title = weapon.String( "FULL" ) ?? weapon.String( "EDID" ),
+			WorldModel = weapon.String( "MODL" ),
+			FirstPersonModel = firstPerson ?? weapon.String( "MODL" ),
+			Ammo = ammo,
+			ReloadVariant = (char)('a' + Math.Clamp( (int)dnam[15], 0, 10 )),
+			SightFov = dnam.Length >= 32 ? BitConverter.ToSingle( dnam, 28 ) : 55f,
+			FireSound2D = Ref( "XNAM" ),
+			DryFireSound = Ref( "TNAM" ),
+			IdleSound = Ref( "UNAM" ),
+			EquipSound = Ref( "NAM9" ),
+			UnequipSound = Ref( "NAM8" ),
+			Value = weapon.Field( "DATA" ) is { Length: >= 4 } data ? BitConverter.ToInt32( data, 0 ) : 0,
+		};
+	}
+
+	const string FirstPersonFolder = "meshes\\characters\\_1stperson\\";
+
+	/// <summary>
+	/// Every gun the player can use (not marked non-playable or built into a creature, with a first-person model)
+	/// as a spawnable weapon: a first-person rig of the game's animations for its kind of gun, retargeted onto the
+	/// Sandbox arms, and a weapon prefab with its numbers, sounds and effects. Melee weapons, grenades and mines come later.
+	/// </summary>
+	void AddWeapons( MountContext context )
+	{
+		var names = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
+		int added = 0;
+		foreach ( var (file, record) in forms.Values )
+		{
+			if ( record.Type != "WEAP" || record.Field( "DNAM" ) is not { Length: >= 68 } dnam || record.Field( "WNAM" ) is null ) continue;
+			if ( (dnam[12] & (0x80 | 0x20)) != 0 ) continue;
+			var prefix = (int)BitConverter.ToUInt32( dnam, 0 ) switch { 3 or 4 => "1hp", 5 or 7 => "2hr", 6 => "2ha", 8 => "2hh", 9 => "2hl", _ => null };
+			if ( prefix is null || ReadWeapon( file, record ) is not { Player: { } player } stats ) continue;
+
+			var gunModel = $"meshes\\{(player.FirstPersonModel ?? "").TrimStart( '\\' )}";
+			if ( !files.ContainsKey( gunModel ) ) continue;
+			var slug = Slug( record.String( "EDID" ) ?? $"{record.FormId:x8}" );
+			if ( !names.Add( slug ) ) continue;
+
+			var clips = FirstPersonClips( prefix, dnam );
+			if ( clips.Count == 0 ) continue;
+
+			context.Add( ResourceType.Model, $"weapons/firstperson/{slug}", new ViewModelLoader( gunModel, clips ) { Flags = ResourceFlags.DeveloperOnly } );
+			var rig = $"mount://{Ident}/weapons/firstperson/{slug}.vmdl";
+			var world = EffectModelPath( player.WorldModel );
+			var prefab = new WeaponPrefab( stats, prefix, rig, world, clips );
+			prefab.Tags.Add( "weapon" );
+			context.Add( ResourceType.PrefabFile, $"entities/weapons/{slug}.prefab", prefab );
+			added++;
+		}
+		Log.Info( $"Fallout 3 mount: {added} weapons" );
+	}
+
+	/// <summary>
+	/// The first-person animations a gun plays, by its kind (the prefix: 1hp pistol, 2hr rifle, 2ha automatic,
+	/// 2hh heavy, 2hl launcher): the aim pose, the sights, the attack the record names (DNAM byte 41), the reload its
+	/// letter names (byte 15), equip and unequip. Only those that exist.
+	/// </summary>
+	List<(string Clip, string File, bool Loop)> FirstPersonClips( string prefix, byte[] dnam )
+	{
+		string Kf( string name ) => files.ContainsKey( $"{FirstPersonFolder}{prefix}{name}.kf" ) ? $"{FirstPersonFolder}{prefix}{name}.kf" : null;
+
+		var clips = new List<(string, string, bool)>();
+		void Add( string clip, string file, bool loop ) { if ( file is not null ) clips.Add( (clip, file, loop) ); }
+
+		Add( "idle", Kf( "aim" ), true );
+		Add( "sights", Kf( "aimis" ), true );
+
+		var attack = dnam.Length > 41 ? dnam[41] switch
+		{
+			26 => "attackleft", 32 => "attackright", 38 => "attack3", 44 => "attack4", 50 => "attack5",
+			74 => "attackloop", 80 => "attackspin", 86 => "attackspin2", _ => null,
+		} : null;
+		var fire = new[] { attack, "attackright", "attackleft", "attack3", "attackloop", "attackspin" }
+			.Where( a => a is not null ).Select( a => (Name: a, File: Kf( a )) ).FirstOrDefault( a => a.File is not null );
+		if ( fire.File is not null )
+		{
+			Add( "fire", fire.File, false );
+			Add( "fire_sights", Kf( fire.Name + "is" ), false );
+		}
+
+		char letter = (char)('a' + Math.Clamp( (int)dnam[15], 0, 10 ));
+		Add( "reload", Kf( $"reload{letter}" ) ?? Kf( "reloada" ), false );
+		Add( "equip", Kf( "equip" ), false );
+		Add( "unequip", Kf( "unequip" ), false );
+		return clips;
 	}
 
 	/// <summary>Record types that place something with a model, plus lights.</summary>

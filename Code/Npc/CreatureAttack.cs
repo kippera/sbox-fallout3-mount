@@ -38,6 +38,29 @@ public sealed class WeaponEffects
 	public float ImpactTime { get; set; } = 0.5f;
 }
 
+/// <summary>
+/// The player's side of a weapon record: what it's called, its models on the ground and in first person, its ammo,
+/// which reload it plays, how far its sights zoom, and its first-person sounds (global SOUN form ids).
+/// </summary>
+public sealed class PlayerWeapon
+{
+	public string Title { get; set; }
+	public string WorldModel { get; set; }
+	public string FirstPersonModel { get; set; }
+	public string Ammo { get; set; }
+
+	/// <summary>The reload variant, a letter: the animation is "&lt;type&gt;reload&lt;letter&gt;" ("2hrreloadb").</summary>
+	public char ReloadVariant { get; set; } = 'a';
+
+	public float SightFov { get; set; } = 55f;
+	public uint FireSound2D { get; set; }
+	public uint DryFireSound { get; set; }
+	public uint IdleSound { get; set; }
+	public uint EquipSound { get; set; }
+	public uint UnequipSound { get; set; }
+	public int Value { get; set; }
+}
+
 /// <summary>One of a creature's guns, as its weapon and projectile records describe it. Distances are in inches.</summary>
 public sealed class CreatureGun
 {
