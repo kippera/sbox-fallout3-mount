@@ -78,7 +78,12 @@ internal sealed class DoorLoader( string file, bool openPose = false, bool ambie
 
 		var bindModel = binds.Select( BoneTransform ).ToArray();
 		var sequences = NifAnimation.ReadAll( nif ).Where( q => !string.IsNullOrEmpty( q.Name ) && q.Tracks.Count > 0 ).ToList();
-		if ( ambient && NifAnimation.NodeLoop( nif, controllers ) is { } loop ) sequences.Add( loop );
+		if ( ambient )
+		{
+			// Only what runs by itself: Open/Close and other one-shots wait for someone to use the thing
+			sequences.RemoveAll( q => q.Cycle != 0 );
+			if ( NifAnimation.NodeLoop( nif, controllers ) is { } loop ) sequences.Add( loop );
+		}
 
 		// Each node's place under its parent at a moment of an animation (its rest place where the animation leaves it)
 		var rest = locals.Select( LocalTransform ).ToArray();

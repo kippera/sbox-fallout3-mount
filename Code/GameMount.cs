@@ -864,8 +864,10 @@ public sealed partial class GameMount : BaseGameMount
 					var nif = new Nif( Read( file ) );
 					bodies = nif.DynamicBodies();
 					jointed = nif.Blocks.Any( b => b.Type.EndsWith( "Constraint", StringComparison.Ordinal ) );
-					// Its own animation: a controller manager's sequences, or controllers turning its nodes
-					animated = nif.Blocks.Any( b => b.Type is "NiControllerManager" or "NiTransformController" or "NiMultiTargetTransformController" );
+					// Its own animation that runs by itself: controllers turning its nodes, or a sequence that loops
+					// (cycle 0). Containers, lockers and the like only have Open/Close, which wait to be used.
+					animated = nif.Blocks.Any( b => b.Type is "NiTransformController" or "NiKeyframeController" )
+						|| nif.Blocks.Any( b => b.Type == "NiControllerManager" ) && NifAnimation.ReadAll( nif ).Any( q => q.Cycle == 0 && q.Tracks.Count > 0 );
 				}
 				catch ( Exception ) { }
 

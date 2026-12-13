@@ -613,7 +613,8 @@ static class Program
 		var isShape = nifType.GetMethod( "IsShape" );
 		var typeOf = nifType.GetMethod( "TypeOf" );
 
-		int withManager = 0, nodeAnimated = 0, looped = 0;
+		int withManager = 0, nodeAnimated = 0, looped = 0, loopingManager = 0, stillContainers = 0;
+		var readAll = asm.GetType( "Fallout.Formats.NifAnimation", true ).GetMethod( "ReadAll", BF );
 		var nodeLoop = asm.GetType( "Fallout.Formats.NifAnimation", true ).GetMethod( "NodeLoop", BF );
 		int models = 0, failed = 0, empty = 0, shapes = 0, triangles = 0, textured = 0, untextured = 0, missingTexture = 0;
 		var errors = new Dictionary<string, int>();
@@ -672,7 +673,14 @@ static class Program
 
 				// Models that animate themselves where they stand: the node-controller loop the ambient loader builds
 				var blocks = ((Array)nifType.GetProperty( "Blocks" ).GetValue( nif )).Cast<object>().Select( x => (string)x.GetType().GetField( "Item1" ).GetValue( x ) ).ToList();
-				if ( blocks.Contains( "NiControllerManager" ) ) withManager++;
+				if ( blocks.Contains( "NiControllerManager" ) )
+				{
+					withManager++;
+					var all = (IEnumerable)readAll.Invoke( null, new object[] { nif } );
+					var cycles = all.Cast<object>().Select( q => ((string)q.GetType().GetField( "Name" ).GetValue( q ), (int)q.GetType().GetField( "Cycle" ).GetValue( q )) ).ToList();
+					if ( cycles.Any( c => c.Item2 == 0 ) ) { loopingManager++; if ( loopingManager % 60 == 1 ) Console.WriteLine( $"  loops {file}: {string.Join( ", ", cycles.Select( c => c.Item1 + ":" + c.Item2 ) )}" ); }
+					else if ( file.Contains( "container" ) || file.Contains( "footlocker" ) ) { if ( ++stillContainers <= 3 ) Console.WriteLine( $"  waits {file}: {string.Join( ", ", cycles.Select( c => c.Item1 + ":" + c.Item2 ) )}" ); }
+				}
 				else if ( blocks.Contains( "NiTransformController" ) || blocks.Contains( "NiKeyframeController" ) )
 				{
 					nodeAnimated++;
@@ -702,7 +710,7 @@ static class Program
 		var worlds = CheckWorlds( asm, files, game, masterNames );
 		CheckExteriors( asm, files, read, nifType, game, masterNames, worlds );
 		Console.WriteLine( $"models {models}: failed {failed}, nothing to draw {empty}; shapes {shapes}, triangles {triangles}" );
-		Console.WriteLine( $"animated models: controller manager {withManager}; node controllers {nodeAnimated}, looping clip built {looped}" );
+		Console.WriteLine( $"animated models: controller manager {withManager} (with a looping sequence {loopingManager}, containers waiting {stillContainers}); node controllers {nodeAnimated}, looping clip built {looped}" );
 		Console.WriteLine( $"shapes with a texture {textured} (missing from the archives {missingTexture}), without {untextured}" );
 		foreach ( var (m, c) in errors.OrderByDescending( x => x.Value ).Take( 8 ) ) Console.WriteLine( $"  ! {c} x {m}" );
 		Console.WriteLine( "texture formats: " + string.Join( ", ", formats.OrderByDescending( x => x.Value ).Select( x => $"{x.Key} {x.Value}" ) ) );
