@@ -80,7 +80,7 @@ static class Program
 		var t = v.GetType();
 		var parts = new List<string>();
 		foreach ( var f in t.GetFields( BindingFlags.Public | BindingFlags.Instance ) ) parts.Add( $"{f.Name}={Short( f.GetValue( v ) )}" );
-		foreach ( var p in t.GetProperties( BindingFlags.Public | BindingFlags.Instance ) ) if ( p.GetIndexParameters().Length == 0 && p.Name != "EqualityContract" ) parts.Add( $"{p.Name}={Short( p.GetValue( v ) )}" );
+		foreach ( var p in t.GetProperties( BindingFlags.Public | BindingFlags.Instance ) ) if ( p.GetIndexParameters().Length == 0 && p.Name != "EqualityContract" && p.PropertyType != t && t.Name == "Placement" ) parts.Add( $"{p.Name}={Short( p.GetValue( v ) )}" );
 		return "{" + string.Join( " ", parts ) + "}";
 	}
 
@@ -452,7 +452,7 @@ static class Program
 				doors = true;
 				if ( near is null ) break;
 				var (x, y, z) = Xyz( Get( item, "Position" ) );
-				if ( bases.GetValueOrDefault( (uint)Get( item, "Base" ) ) is { } m && m.Contains( "ave", StringComparison.OrdinalIgnoreCase ) )
+				if ( bases.GetValueOrDefault( (uint)Get( item, "Base" ) ) is { } m && m.Contains( Environment.GetEnvironmentVariable( "NEAR_MODEL" ) ?? "ave", StringComparison.OrdinalIgnoreCase ) )
 					Console.WriteLine( $"  near: world {id:x} door base {(uint)Get( item, "Base" ):x8} at {x:0} {y:0} {z:0} angles {Xyz( Get( item, "Angles" ) )} model {bases.GetValueOrDefault( (uint)Get( item, "Base" ) )}" );
 			}
 			if ( id != 0x3C && !doors ) continue;
@@ -488,9 +488,16 @@ static class Program
 		var cellAt = new Dictionary<(int, int), object>();
 		void Count( IList placed )
 		{
+			var around = Environment.GetEnvironmentVariable( "AROUND" )?.Split( ',' ).Select( float.Parse ).ToArray();
 			foreach ( var item in placed )
 			{
 				placedTotal++;
+				if ( around is not null )
+				{
+					var (ax, ay, az) = Xyz( Get( item, "Position" ) );
+					if ( MathF.Abs( ax - around[0] ) < 900 && MathF.Abs( ay - around[1] ) < 900 )
+						Console.WriteLine( $"  around: base {(uint)Get( item, "Base" ):x8} at {ax:0} {ay:0} {az:0} angles {Xyz( Get( item, "Angles" ) )} load {Get( item, "LoadDoor" )} model {bases.GetValueOrDefault( (uint)Get( item, "Base" ) )}" );
+				}
 				if ( !bases.TryGetValue( (uint)Get( item, "Base" ), out var model ) ) { unknownBase++; continue; }
 				if ( model.Length == 0 ) { noModel++; continue; }
 				if ( model.EndsWith( ".spt", StringComparison.OrdinalIgnoreCase ) ) { trees++; continue; }

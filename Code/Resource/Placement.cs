@@ -64,12 +64,16 @@ internal static class Placement
 			var animated = go.AddComponent<SkinnedModelRenderer>();
 			animated.Model = model;
 			animated.UseAnimGraph = false;
-			go.AddComponent<AmbientLoop>().Renderer = animated;
+			var loop = go.AddComponent<AmbientLoop>();
+			loop.Renderer = animated;
 			if ( model.Physics is { Parts.Count: > 0 } )
 			{
 				var shape = go.AddComponent<ModelCollider>();
 				shape.Model = model;
 				shape.Static = true;
+				loop.Collider = shape;
+				loop.ShutCollision = model.ResourcePath;
+				loop.OpenCollision = model.ResourcePath?.Replace( "/animated.vmdl", "/animated_open.vmdl" );
 			}
 			return go;
 		}

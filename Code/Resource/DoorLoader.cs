@@ -82,8 +82,9 @@ internal sealed class DoorLoader( string file, bool openPose = false, bool ambie
 		var sequences = NifAnimation.ReadAll( nif ).Where( q => !string.IsNullOrEmpty( q.Name ) && q.Tracks.Count > 0 ).ToList();
 		if ( ambient )
 		{
-			// Only what runs by itself: Open/Close and other one-shots wait for someone to use the thing
-			sequences.RemoveAll( q => q.Cycle != 0 );
+			// What runs by itself, plus Forward/Backward: a gate the game's scripts open as the player walks up
+			// (Megaton's). Open/Close and other one-shots wait for someone to use the thing.
+			sequences.RemoveAll( q => q.Cycle != 0 && !q.Name.Equals( "forward", StringComparison.OrdinalIgnoreCase ) && !q.Name.Equals( "backward", StringComparison.OrdinalIgnoreCase ) );
 			if ( NifAnimation.NodeLoop( nif, controllers ) is { } loop ) sequences.Add( loop );
 		}
 
@@ -103,6 +104,8 @@ internal sealed class DoorLoader( string file, bool openPose = false, bool ambie
 			return frame;
 		}
 
+		if ( openPose && ambient && !nif.Blocks.Any( b => b.Type is "bhkCollisionObject" or "bhkSPCollisionObject" or "bhkBlendCollisionObject" ) )
+			return Model.Builder.WithName( Path ).Create();
 		if ( openPose ) return OpenCollision( nif, read, binds, parents, bindModel, sequences, Locals );
 
 		var builder = Model.Builder.WithName( Path );
@@ -249,7 +252,7 @@ internal sealed class DoorLoader( string file, bool openPose = false, bool ambie
 	Model OpenCollision( Nif nif, List<(Nif.AvObject Object, int Bone, Nif.Placement Local, Nif.Geometry Geometry, Nif.Surface Surface)> read,
 		List<Nif.Placement> binds, List<int> parents, Transform[] bindModel, List<Sequence> sequences, Func<Sequence, float, Transform[]> locals )
 	{
-		var (points, indices) = PosedPoints( read, binds, parents, bindModel, sequences, locals, "open" );
+		var (points, indices) = PosedPoints( read, binds, parents, bindModel, sequences, locals, ambient ? "forward" : "open" );
 		var builder = Model.Builder.WithName( Path );
 		if ( points.Count > 0 )
 		{
