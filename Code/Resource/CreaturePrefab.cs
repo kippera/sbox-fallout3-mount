@@ -5,7 +5,23 @@ using Sandbox.Npcs.Layers;
 namespace Fallout;
 
 /// <summary>The numbers a creature record gives its AI: health, attack damage, and the AI data (AIDT) fields.</summary>
-internal readonly record struct CreatureStats( string Title, int Health, int Damage, int Aggression, int Confidence, int AggroRadius );
+internal readonly record struct CreatureStats( string Title, int Health, int Damage, int Aggression, int Confidence, int AggroRadius, WeaponStats[] Weapons );
+
+/// <summary>
+/// A weapon from a creature's inventory: its record (WEAP) and the projectile it fires (PROJ). Distances and speeds
+/// are already in inches; <see cref="Speed"/> is zero for beams and bullets, which hit at once.
+/// </summary>
+internal readonly record struct WeaponStats( string Name, int AnimType, float Damage, float Rate, int Clip, float MinRange, float MaxRange,
+	float Spread, float Speed, Color Color, float SplashRadius, float SplashDamage )
+{
+	/// <summary>The animation set the game plays for this kind of weapon, by its animation type.</summary>
+	public string Prefix => AnimType switch
+	{
+		0 => "h2h", 1 => "1hm", 2 => "2hm", 3 or 4 => "1hp", 5 or 7 => "2hr", 6 => "2ha", 8 => "2hh", 9 => "2hl", 10 => "1gt", _ => null,
+	};
+
+	public bool Melee => AnimType <= 2;
+}
 
 /// <summary>
 /// A creature as a spawnable NPC: its model, with walking, running and attacking taken from the creature's own
@@ -16,7 +32,7 @@ internal sealed class CreaturePrefab( string modelPath, string skeleton, float s
 {
 	protected override object Load()
 	{
-		if ( Model.Load( modelPath ) is not { IsError: false } model ) return null;
+		if ( Model.Load( $"{modelPath}/living.vmdl" ) is not { IsError: false } model ) return null;
 
 		var folder = skeleton[..Math.Max( skeleton.LastIndexOf( '\\' ), 0 )];
 		var animations = new Dictionary<string, string>( StringComparer.OrdinalIgnoreCase );
@@ -95,6 +111,7 @@ internal sealed class CreaturePrefab( string modelPath, string skeleton, float s
 			creature.DisplayName = title;
 			creature.Faction = Factions.Monster;
 			creature.Renderer = renderer;
+			creature.CorpseModel = modelPath;
 			creature.Health = creature.MaxHealth = Math.Max( stats.Health, 1 );
 			creature.EyeHeight = MathF.Max( bounds.Maxs.z * 0.85f, 8f );
 			creature.IdleBehaviour = BaseCombatNpc.IdleBehaviours.Patrol;
@@ -113,17 +130,28 @@ internal sealed class CreaturePrefab( string modelPath, string skeleton, float s
 		return builder.Create();
 	}
 
-	/// <summary>The creature's melee attacks, if its animations have any: every left, right, forward and power attack.</summary>
+	/// <summary>
+	/// The creature's attacks: melee from its own animations (or a melee weapon's), and every gun in its inventory that
+	/// it has animations for.
+	/// </summary>
 	void AddAttack( GameObject go, CreatureNpc creature, Dictionary<string, string> animations, BBox bounds )
 	{
 		var weapon = new GameObject( go, true, "Attack" ).AddComponent<CreatureAttack>();
 
-		foreach ( var (name, file) in animations.OrderBy( a => a.Key, StringComparer.OrdinalIgnoreCase ) )
-		{
-			// Attacks aimed up or down need aiming the engine doesn't do
-			if ( !name.StartsWith( "h2hattack" ) || name.Contains( "up" ) || name.Contains( "down" ) ) continue;
-			if ( Read( file ) is not { } sequence ) continue;
+		var sequences = new Dictionary<string, Sequence>();
+		Sequence Sequence( string name ) => sequences.TryGetValue( name, out var known ) ? known : sequences[name] = Read( animations[name] );
 
+		// Attacks aimed up or down need aiming the engine doesn't do
+		List<string> Attacks( string prefix ) => animations.Keys
+			.Where( n => Bare( n ).StartsWith( $"{prefix}attack" ) && !Bare( n ).Contains( "up" ) && !Bare( n ).Contains( "down" ) )
+			.Order( StringComparer.OrdinalIgnoreCase ).ToList();
+
+		// Melee: a melee weapon's animations if it has one, else its own claws and teeth
+		var melee = stats.Weapons.FirstOrDefault( w => w.Melee && w.Prefix != "h2h" && Attacks( w.Prefix ).Count > 0 );
+		var meleePrefix = melee.Name is not null ? melee.Prefix : "h2h";
+		foreach ( var name in Attacks( meleePrefix ) )
+		{
+			if ( Sequence( name ) is not { } sequence ) continue;
 			float length = MathF.Max( sequence.Stop - sequence.Start, 0.1f );
 			if ( name.Contains( "power" ) ) weapon.Power.Add( weapon.Motions.Count );
 			weapon.Motions.Add( name );
@@ -131,21 +159,60 @@ internal sealed class CreaturePrefab( string modelPath, string skeleton, float s
 			weapon.HitTimes.Add( sequence.KeyTime( "Hit" ) ?? length * 0.5f );
 		}
 
-		if ( weapon.Motions.Count == 0 )
+		// Reach from the creature's middle: the half of it in front, plus the swing
+		weapon.Reach = MathF.Max( bounds.Maxs.y, 8f ) + 24f;
+		weapon.Damage = Math.Max( melee.Name is not null ? melee.Damage : stats.Damage, 1 );
+
+		foreach ( var w in stats.Weapons.Where( w => !w.Melee && w.Prefix is not null && w.Damage > 0 ) )
+		{
+			var gun = new CreatureGun
+			{
+				Name = w.Name, Damage = w.Damage, Rate = w.Rate, Clip = w.Clip, MinRange = w.MinRange, MaxRange = w.MaxRange,
+				Spread = w.Spread, Speed = w.Speed, Color = w.Color, SplashRadius = w.SplashRadius, SplashDamage = w.SplashDamage,
+			};
+
+			foreach ( var name in Attacks( w.Prefix ) )
+			{
+				if ( Sequence( name ) is not { } sequence ) continue;
+				float length = MathF.Max( sequence.Stop - sequence.Start, 0.1f );
+				gun.Motions.Add( name );
+				gun.Lengths.Add( length );
+				gun.HitTimes.Add( sequence.KeyTime( "Hit" ) ?? 0f );
+			}
+			gun.AimMotion = animations.Keys.FirstOrDefault( n => Bare( n ) == $"{w.Prefix}aim" );
+
+			// A gun the body has no animations for stays out
+			if ( gun.Motions.Count == 0 && gun.AimMotion is null ) continue;
+			weapon.Guns.Add( gun );
+		}
+
+		if ( weapon.Motions.Count == 0 && weapon.Guns.Count == 0 )
 		{
 			weapon.GameObject.Destroy();
 			return;
 		}
 
-		// Reach from the creature's middle: the half of it in front, plus the swing
-		float front = MathF.Max( bounds.Maxs.y, 8f );
-		weapon.Reach = front + 24f;
-		weapon.Damage = Math.Max( stats.Damage, 1 );
+		float range = weapon.Guns.Count > 0 ? weapon.Guns.Max( g => g.MaxRange ) : weapon.Reach + 16f;
+		float rate = weapon.Guns.Count > 0 ? weapon.Guns.Max( g => g.Rate ) : 1f;
+		int burst = Math.Clamp( (int)MathF.Round( rate * 1.5f ), 1, 30 );
+
 		weapon.UsesAmmo = false;
 		weapon.UsesClips = false;
-		weapon.PrimaryDelay = 0.3f;
-		weapon.Npc = new() { MaxRange = weapon.Reach + 16f, BurstMin = 1, BurstMax = 1, RestMin = 0.2f, RestMax = 0.6f, CanBePickedUp = false };
+		weapon.PrimaryDelay = 0.1f;
+		weapon.Npc = new()
+		{
+			MaxRange = MathF.Max( range, weapon.Reach + 16f ), BurstMin = Math.Max( 1, burst / 2 ), BurstMax = burst,
+			RestMin = 0.3f, RestMax = 0.9f, CanBePickedUp = false,
+		};
 		creature.Weapon = weapon;
+	}
+
+	/// <summary>An animation's name without the folder it's filed under, so "specialanims_1hpattackright" is a 1hp attack.</summary>
+	static string Bare( string name )
+	{
+		foreach ( var folder in new[] { "specialanims_", "locomotion_" } )
+			if ( name.StartsWith( folder ) ) name = name[folder.Length..];
+		return name.Replace( "_", "" );
 	}
 
 	/// <summary>How fast an animation carries the creature, in inches per second: the movement on its root bone.</summary>

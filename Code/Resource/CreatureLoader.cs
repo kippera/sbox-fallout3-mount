@@ -7,8 +7,19 @@ namespace Fallout;
 /// and a physics body per bone that the game gave collision, joined to its nearest physical ancestor.
 /// </summary>
 /// <param name="size">The creature record's base scale: some skeletons are built larger than the creature appears.</param>
-internal sealed class CreatureLoader( string skeleton, string[] parts, float size = 1f ) : ResourceLoader<GameMount>
+/// <param name="ragdoll">Without it, the creature has no physics: the living NPC uses that, so the engine never knocks it
+/// down into a ragdoll it can't get up from, and only becomes the ragdoll when it dies.</param>
+internal sealed class CreatureLoader( string skeleton, string[] parts, float size = 1f, bool ragdoll = true ) : ResourceLoader<GameMount>
 {
+	/// <summary>"living.vmdl" below a creature is the same creature without its ragdoll.</summary>
+	protected override ResourceLoader ResolveChild( string name, out ResourceType type )
+	{
+		type = ResourceType.Model;
+		return ragdoll && name.Equals( "living.vmdl", StringComparison.OrdinalIgnoreCase )
+			? new CreatureLoader( skeleton, parts, size, false ) { Flags = ResourceFlags.DeveloperOnly }
+			: null;
+	}
+
 	struct Vertex
 	{
 		[VertexLayout.Position] public Vector3 Position;
@@ -75,7 +86,7 @@ internal sealed class CreatureLoader( string skeleton, string[] parts, float siz
 
 		if ( bounds.Mins.x > bounds.Maxs.x ) throw new InvalidDataException( $"{skeleton} has no body parts to draw" );
 
-		AddRagdoll( builder, nif, bones );
+		if ( ragdoll ) AddRagdoll( builder, nif, bones );
 		AddAnimations( builder, bones, folder );
 		return builder.Create();
 	}
@@ -95,9 +106,11 @@ internal sealed class CreatureLoader( string skeleton, string[] parts, float siz
 	void AddPart( ModelBuilder builder, Nif part, List<Bone> bones, Dictionary<string, int> byName, ref BBox bounds )
 	{
 		// The part has its own copy of the bones it uses; place them all so shapes can be found
-		var shapes = new List<(int Block, Nif.AvObject Object, int Data, int Skin, Nif.Placement Placement, string Parent)>();
+		// Rigid pieces hang under a node named after the skeleton bone they ride on. The part file's copy of that node
+		// isn't posed like the skeleton, so a piece is placed by where it sits below its bone, on the skeleton's bone.
+		var shapes = new List<(int Block, Nif.AvObject Object, int Data, int Skin, Nif.Placement Placement, string Parent, Nif.Placement FromBone)>();
 		var placements = new Dictionary<int, (Nif.Placement Placement, string Name)>();
-		void Visit( int block, Nif.Placement parent, string parentName, int depth )
+		void Visit( int block, Nif.Placement parent, string parentName, Nif.Placement fromBone, string bone, int depth )
 		{
 			var type = part.TypeOf( block );
 			if ( depth > 128 || (!Nif.IsNode( type ) && !Nif.IsShape( type )) || type == "RootCollisionNode" ) return;
@@ -105,12 +118,16 @@ internal sealed class CreatureLoader( string skeleton, string[] parts, float siz
 			if ( o.Hidden ) return;
 			var placement = parent.Then( o.Local );
 			placements[block] = (placement, o.Name);
-			foreach ( int child in o.Children ) Visit( child, placement, o.Name ?? parentName, depth + 1 );
-			if ( Nif.IsShape( type ) ) shapes.Add( (block, o, data, skin, placement, parentName) );
-		}
-		Visit( 0, Nif.Placement.Identity, null, 0 );
 
-		foreach ( var (block, o, dataBlock, skinBlock, placement, parentName) in shapes )
+			var below = fromBone.Then( o.Local );
+			if ( Nif.IsNode( type ) && o.Name is not null && byName.ContainsKey( o.Name ) ) { bone = o.Name; below = Nif.Placement.Identity; }
+
+			foreach ( int child in o.Children ) Visit( child, placement, o.Name ?? parentName, below, bone, depth + 1 );
+			if ( Nif.IsShape( type ) ) shapes.Add( (block, o, data, skin, placement, bone ?? parentName, bone is not null ? below : placement) );
+		}
+		Visit( 0, Nif.Placement.Identity, null, Nif.Placement.Identity, null, 0 );
+
+		foreach ( var (block, o, dataBlock, skinBlock, placement, parentName, fromBone) in shapes )
 		{
 			var geometry = part.ReadGeometry( dataBlock );
 			if ( geometry is null || geometry.Triangles.Count == 0 ) continue;
@@ -147,12 +164,14 @@ internal sealed class CreatureLoader( string skeleton, string[] parts, float siz
 			}
 
 			// A rigid piece, or any vertex no bone claimed, rides on the bone it hangs from
-			int owner = parentName is not null && byName.TryGetValue( parentName, out var p ) ? p : 0;
+			int owner = 0;
+			bool onBone = parentName is not null && byName.TryGetValue( parentName, out owner );
+			var rigid = onBone ? bones[owner].Bind.Then( fromBone ) : placement;
 			for ( int i = 0; i < count; i++ )
 			{
 				if ( influences[i].Count > 0 ) continue;
-				positions[i] = placement.Apply( geometry.Vertices[i] );
-				normals[i] = i < geometry.Normals.Length ? placement.ApplyDirection( geometry.Normals[i] ) : Vector3.Up;
+				positions[i] = rigid.Apply( geometry.Vertices[i] );
+				normals[i] = i < geometry.Normals.Length ? rigid.ApplyDirection( geometry.Normals[i] ) : Vector3.Up;
 				influences[i].Add( (owner, 1f) );
 			}
 

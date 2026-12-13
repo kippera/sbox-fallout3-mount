@@ -122,6 +122,9 @@ public sealed class GameMount : BaseGameMount
 		var seen = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
 		var names = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
 
+		// The weapons and projectiles creatures carry, from the first master: the add-ons' creatures mostly use its own
+		Dictionary<uint, EsmRecord> baseRecords = null;
+
 		foreach ( var master in Masters )
 		{
 			var path = $"Data/{master}";
@@ -131,7 +134,7 @@ public sealed class GameMount : BaseGameMount
 			try
 			{
 				using var stream = fileSystem.OpenRead( path );
-				records = Esm.Read( stream, new HashSet<string> { "CREA" } );
+				records = Esm.Read( stream, new HashSet<string> { "CREA", "WEAP", "PROJ", "LIGH", "EXPL" } );
 			}
 			catch ( Exception e )
 			{
@@ -139,8 +142,14 @@ public sealed class GameMount : BaseGameMount
 				continue;
 			}
 
+			var local = new Dictionary<uint, EsmRecord>();
+			foreach ( var record in records ) local.TryAdd( record.FormId, record );
+			baseRecords ??= local;
+			EsmRecord Find( uint id ) => local.TryGetValue( id, out var r ) || baseRecords.TryGetValue( id & 0x00FFFFFF, out r ) ? r : null;
+
 			foreach ( var record in records )
 			{
+				if ( record.Type != "CREA" ) continue;
 				var model = record.String( "MODL" );
 				var parts = record.Strings( "NIFZ" );
 				if ( string.IsNullOrWhiteSpace( model ) || parts.Count == 0 ) continue;
@@ -171,12 +180,64 @@ public sealed class GameMount : BaseGameMount
 					data is { Length: >= 10 } ? BitConverter.ToInt16( data, 8 ) : 5,
 					ai is { Length: >= 1 } ? ai[0] : 1,
 					ai is { Length: >= 2 } ? ai[1] : 2,
-					ai is { Length: >= 20 } && ai[14] != 0 ? BitConverter.ToInt32( ai, 16 ) : 0 );
+					ai is { Length: >= 20 } && ai[14] != 0 ? BitConverter.ToInt32( ai, 16 ) : 0,
+					Weapons( record, Find ) );
 				var npc = new CreaturePrefab( $"mount://fallout3/creatures/{name}.vmdl", skeleton, size, stats );
 				npc.Tags.Add( "npc" );
 				context.Add( ResourceType.PrefabFile, $"npcs/{name}.prefab", npc );
 			}
 		}
+	}
+
+	/// <summary>
+	/// The weapons in a creature's inventory (CNTO), with the numbers its AI fights by: damage, fire rate, ranges,
+	/// spread, and from the projectile record how fast the shot flies, its colour and its explosion.
+	/// </summary>
+	static WeaponStats[] Weapons( EsmRecord creature, Func<uint, EsmRecord> find )
+	{
+		var list = new List<WeaponStats>();
+		foreach ( var (type, data) in creature.Fields )
+		{
+			if ( type != "CNTO" || data.Length < 4 ) continue;
+			if ( find( BitConverter.ToUInt32( data, 0 ) ) is not { Type: "WEAP" } weapon ) continue;
+
+			var dnam = weapon.Field( "DNAM" );
+			var stats = weapon.Field( "DATA" );
+			if ( dnam is not { Length: >= 68 } || stats is not { Length: >= 15 } ) continue;
+
+			float speed = 0, splashRadius = 0, splashDamage = 0;
+			var color = Color.White;
+			if ( find( BitConverter.ToUInt32( dnam, 36 ) ) is { Type: "PROJ" } projectile && projectile.Field( "DATA" ) is { Length: >= 40 } shot )
+			{
+				int kind = BitConverter.ToUInt16( shot, 2 );
+				float flies = BitConverter.ToSingle( shot, 8 );
+
+				// Beams and anything this fast hit at once
+				if ( kind != 4 && flies > 0 && flies < 6000 ) speed = flies * Scale;
+
+				if ( find( BitConverter.ToUInt32( shot, 20 ) ) is { Type: "LIGH" } flash && flash.Field( "DATA" ) is { Length: >= 11 } light )
+					color = new Color32( light[8], light[9], light[10] ).ToColor();
+
+				if ( find( BitConverter.ToUInt32( shot, 36 ) ) is { Type: "EXPL" } explosion && explosion.Field( "DATA" ) is { Length: >= 12 } burst )
+				{
+					splashDamage = BitConverter.ToSingle( burst, 4 );
+					splashRadius = BitConverter.ToSingle( burst, 8 ) * Scale;
+					if ( !float.IsFinite( splashRadius ) || splashRadius <= 0 || splashRadius > 2000 ) splashRadius = splashDamage = 0;
+				}
+			}
+
+			list.Add( new WeaponStats(
+				weapon.String( "EDID" ) ?? $"{weapon.FormId:x8}",
+				(int)BitConverter.ToUInt32( dnam, 0 ),
+				BitConverter.ToInt16( stats, 12 ),
+				BitConverter.ToSingle( dnam, 64 ),
+				stats[14],
+				BitConverter.ToSingle( dnam, 44 ) * Scale,
+				BitConverter.ToSingle( dnam, 48 ) * Scale,
+				BitConverter.ToSingle( dnam, 20 ),
+				speed, color, splashRadius, splashDamage ) );
+		}
+		return list.ToArray();
 	}
 
 	/// <summary>Record types that place something with a model, plus lights.</summary>

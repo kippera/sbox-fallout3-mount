@@ -17,6 +17,16 @@ public sealed class CreatureNpc : BaseCombatNpc
 	[Property, Group( "Motions" )] public string RunMotion { get; set; }
 	[Property, Group( "Motions" )] public string RecoilMotion { get; set; }
 
+	/// <summary>
+	/// The creature's model with its ragdoll. The living creature has none, because the engine's knockdown would
+	/// throw it into a ragdoll and stand it back up the way it stands a person, which leaves a creature floating
+	/// or on its side. It becomes this when it dies.
+	/// </summary>
+	[Property] public string CorpseModel { get; set; }
+
+	/// <summary>Held while it stands ready to fire, set by the weapon it has chosen.</summary>
+	[Property, Group( "Motions" )] public string AimMotion { get; set; }
+
 	/// <summary>Moving faster than this, in inches per second, plays the run instead of the walk.</summary>
 	[Property, Group( "Motions" )] public float RunThreshold { get; set; } = 100f;
 
@@ -40,7 +50,7 @@ public sealed class CreatureNpc : BaseCombatNpc
 	TimeUntil striking;
 	bool strikePending;
 	string attackMotion;
-	CreatureAttack strikeWith;
+	Action release;
 	GameObject threat;
 
 	protected override void OnStart()
@@ -89,10 +99,12 @@ public sealed class CreatureNpc : BaseCombatNpc
 		}
 	}
 
+	internal bool IsAttacking => attacking > 0;
+
 	/// <summary>Starts an attack animation. Its hit lands after <paramref name="hit"/> seconds, unless the creature is interrupted.</summary>
-	internal void BeginAttack( CreatureAttack weapon, string motion, float hit, float length )
+	internal void BeginAttack( string motion, float hit, float length, Action onHit )
 	{
-		strikeWith = weapon;
+		release = onHit;
 		attackMotion = motion;
 		attacking = length;
 		striking = hit;
@@ -110,7 +122,8 @@ public sealed class CreatureNpc : BaseCombatNpc
 		if ( strikePending && striking <= 0 )
 		{
 			strikePending = false;
-			if ( Networking.IsHost && strikeWith.IsValid() ) strikeWith.Strike();
+			if ( Networking.IsHost ) release?.Invoke();
+			release = null;
 		}
 
 		if ( !Renderer.IsValid() || Renderer.UseAnimGraph ) return;
@@ -123,11 +136,30 @@ public sealed class CreatureNpc : BaseCombatNpc
 		else if ( recoiling > 0 ) { motion = RecoilMotion; looping = false; }
 		else if ( speed > RunThreshold && !string.IsNullOrEmpty( RunMotion ) ) motion = RunMotion;
 		else if ( speed > 5f ) motion = WalkMotion ?? RunMotion;
+		else if ( !string.IsNullOrEmpty( AimMotion ) && Animation.IsValid() && Animation.WeaponStance == Sandbox.Npcs.Layers.AnimationLayer.WeaponStances.Ready ) motion = AimMotion;
 		else motion = IdleMotion;
 
 		if ( string.IsNullOrEmpty( motion ) || Renderer.Sequence.Name == motion ) return;
 		Renderer.Sequence.Name = motion;
 		Renderer.Sequence.Looping = looping;
+	}
+
+	protected override GameObject CreateRagdoll()
+	{
+		if ( Renderer.IsValid() && !string.IsNullOrEmpty( CorpseModel ) && Model.Load( CorpseModel ) is { IsError: false } corpse )
+		{
+			// Keep the pose it died in: the new model starts from its bind pose
+			var pose = new Dictionary<string, Transform>();
+			if ( Renderer.Model is { } living )
+				foreach ( var bone in living.Bones.AllBones )
+					if ( Renderer.TryGetBoneTransform( bone.Name, out var t ) ) pose[bone.Name] = t;
+
+			Renderer.Model = corpse;
+			foreach ( var bone in corpse.Bones.AllBones )
+				if ( pose.TryGetValue( bone.Name, out var t ) ) Renderer.SetBoneTransform( bone, t );
+		}
+
+		return base.CreateRagdoll();
 	}
 
 	void Restart( string motion, bool looping )
@@ -163,81 +195,4 @@ public sealed class CreatureFleeSchedule : BaseSchedule
 	}
 
 	protected override bool ShouldCancel() => !Source.IsValid();
-}
-
-/// <summary>
-/// A creature's bite, claw or punch. The engine's fight logic pulls the trigger when the target is in reach; this
-/// starts one of the creature's attack animations, and the damage is dealt at the animation's hit.
-/// </summary>
-[Title( "Fallout 3 Creature Attack" ), Category( "Fallout 3" )]
-public sealed class CreatureAttack : BaseCombatWeapon
-{
-	[Property] public List<string> Motions { get; set; } = [];
-	[Property] public List<float> HitTimes { get; set; } = [];
-	[Property] public List<float> Lengths { get; set; } = [];
-
-	/// <summary>Power attacks: rarer, slower and harder hitting.</summary>
-	[Property] public List<int> Power { get; set; } = [];
-
-	/// <summary>How far the blow reaches from the creature's middle, in inches.</summary>
-	[Property] public float Reach { get; set; } = 64f;
-
-	[Property] public float Damage { get; set; } = 5f;
-
-	int last = -1;
-
-	public override bool CanPrimaryAttack() => Motions.Count > 0 && base.CanPrimaryAttack();
-
-	public override void PrimaryAttack()
-	{
-		if ( Holder is not CreatureNpc creature || Motions.Count == 0 ) return;
-
-		// Like the game: mostly alternate left and right swings, now and then a power attack
-		int pick;
-		var normal = Enumerable.Range( 0, Motions.Count ).Where( i => !Power.Contains( i ) ).ToList();
-		if ( Power.Count > 0 && (normal.Count == 0 || Game.Random.Float() < 0.15f) ) pick = Game.Random.FromList( Power );
-		else
-		{
-			var others = normal.Where( i => i != last ).ToList();
-			pick = Game.Random.FromList( others.Count > 0 ? others : normal );
-		}
-		last = pick;
-
-		float length = pick < Lengths.Count ? Lengths[pick] : 1f;
-		float hit = pick < HitTimes.Count ? HitTimes[pick] : length * 0.5f;
-		creature.BeginAttack( this, Motions[pick], hit, length );
-
-		// Don't start another swing before this one is over
-		SetNextPrimaryFire( MathF.Max( length, PrimaryDelay ) );
-		strikePower = Power.Contains( pick );
-	}
-
-	bool strikePower;
-
-	/// <summary>The moment of the hit: whatever is in front of the creature, within reach, takes the damage.</summary>
-	internal void Strike()
-	{
-		if ( Holder is not BaseNpc npc ) return;
-
-		var from = npc.WorldPosition + Vector3.Up * MathF.Min( npc.EyeHeight * 0.6f, 40f );
-		var forward = npc.WorldRotation.Forward;
-		var target = npc.Senses.IsValid()
-			? npc.Senses.VisibleHostiles.Where( h => h.IsValid() ).OrderBy( h => h.WorldPosition.DistanceSquared( from ) ).FirstOrDefault()
-			: null;
-		if ( target.IsValid() )
-		{
-			var toward = (target.WorldPosition + Vector3.Up * 32f - from);
-			if ( toward.WithZ( 0 ).Normal.Dot( forward ) > 0.3f ) forward = toward.Normal;
-		}
-
-		var tr = Scene.Trace.Ray( new Ray( from, forward ), Reach + 24f )
-			.IgnoreGameObjectHierarchy( npc.GameObject )
-			.WithoutTags( "trigger", "playerclip" )
-			.Radius( 10f )
-			.UseHitboxes()
-			.Run();
-		if ( !tr.Hit ) return;
-
-		ShootBullet( tr, strikePower ? Damage * 2f : Damage, strikePower ? 400f : 150f, Attacker, GameObject );
-	}
 }
