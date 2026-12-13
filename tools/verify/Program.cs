@@ -11,6 +11,74 @@ static class Program
 {
 	const BindingFlags BF = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
 
+	/// <summary>Grows every tree species from its record's seeds and size; writes each as an OBJ for a look.</summary>
+	static void CheckTrees( Assembly asm )
+	{
+		var infoType = asm.GetType( "Fallout.TreeInfo", true );
+		var shapes = asm.GetType( "Fallout.TreeShapes", true );
+		var generator = asm.GetType( "Fallout.TreeGenerator", true );
+		var grownType = asm.GetType( "Fallout.GrownTree", true );
+		var outDir = Environment.GetEnvironmentVariable( "TREE_OBJ_DIR" );
+		var species = new (string Edid, string Spt, string Leaf, int[] Seeds, float W, float H)[]
+		{
+			("WhiteOak01", "\\WhiteOak01.spt", "WhiteOakLeaves01.dds", new[] { 301409, 363767, 554776, 603335, 844198 }, 768, 768),
+			("SugarMaple01", "\\SugarMaple01.spt", "SugarMapleLeaves01.dds", new[] { 301409 }, 768, 768),
+			("Sycamore01", "\\Sycamore01.spt", "SycamoreLeaves01.dds", new[] { 301409 }, 768, 768),
+			("Pine01", "\\Pine01.spt", "PineLeaves01.dds", new[] { 301409 }, 768, 768),
+			("OasisElm01", "\\OasisElm01.spt", "ElmLeaves01.dds", new[] { 301409 }, 1521.7f, 821.3f),
+			("EuonymusBush01", "\\EuonymusBush01.spt", "EuonymusBush01.dds", new[] { 301409 }, 256, 256),
+			("WastelandShrub01", "\\WastelandShrub01.spt", "WastelandShrub01Foliage.dds", new[] { 171677 }, 175, 175),
+			("WastelandUndergrowth01", "\\WastelandUndergrowth01.spt", "WastelandUndergrowthBranches.dds", new[] { 165273 }, 165, 165),
+		};
+		int grown = 0, failed = 0;
+		foreach ( var sp in species )
+		{
+			foreach ( var seed in sp.Seeds )
+			{
+				try
+				{
+					var info = Activator.CreateInstance( infoType, sp.Edid, sp.Spt, sp.Leaf, sp.Seeds, sp.W, sp.H );
+					var shape = shapes.GetMethod( "For", BF ).Invoke( null, new object[] { null, info } );
+					var tree = generator.GetMethod( "Grow", BF ).Invoke( null, new object[] { shape, seed } );
+					var bark = (System.Collections.IList)grownType.GetField( "BarkPositions" ).GetValue( tree );
+					var leaves = (System.Collections.IList)grownType.GetField( "LeafPositions" ).GetValue( tree );
+					var barkIdx = (List<int>)grownType.GetField( "BarkIndices" ).GetValue( tree );
+					var leafIdx = (List<int>)grownType.GetField( "LeafIndices" ).GetValue( tree );
+					float top = 0, wide = 0;
+					foreach ( var p in bark.Cast<object>().Concat( leaves.Cast<object>() ) )
+					{
+						var (x, y, z) = Xyz( p ); top = Math.Max( top, z ); wide = Math.Max( wide, Math.Max( Math.Abs( x ), Math.Abs( y ) ) );
+					}
+					Console.WriteLine( $"  tree {sp.Edid} seed {seed}: bark {bark.Count} verts {barkIdx.Count / 3} tris, leaves {leafIdx.Count / 6} cards; height {top:0} width {wide * 2:0} (billboard {sp.W:0}x{sp.H:0})" );
+					grown++;
+
+					if ( outDir is not null )
+					{
+						using var w = new StreamWriter( Path.Combine( outDir, $"{sp.Edid}_{seed}.obj" ) );
+						foreach ( var v in bark.Cast<object>().Concat( leaves.Cast<object>() ) ) { var (x, y, z) = Xyz( v ); w.WriteLine( FormattableString.Invariant( $"v {x} {y} {z}" ) ); }
+						w.WriteLine( "g bark" );
+						for ( int i = 0; i + 2 < barkIdx.Count; i += 3 ) w.WriteLine( $"f {barkIdx[i] + 1} {barkIdx[i + 1] + 1} {barkIdx[i + 2] + 1}" );
+						w.WriteLine( "g leaves" );
+						for ( int i = 0; i + 2 < leafIdx.Count; i += 3 ) w.WriteLine( $"f {leafIdx[i] + 1 + bark.Count} {leafIdx[i + 1] + 1 + bark.Count} {leafIdx[i + 2] + 1 + bark.Count}" );
+					}
+				}
+				catch ( Exception e )
+				{
+					failed++;
+					Console.WriteLine( $"  tree {sp.Edid} seed {seed} failed: {(e.InnerException ?? e).Message}" );
+				}
+			}
+		}
+		Console.WriteLine( $"trees grown {grown}, failed {failed}" );
+	}
+
+	static (float, float, float) Xyz( object v )
+	{
+		var t = v.GetType();
+		float Get( string n ) => (float)((object)t.GetField( n )?.GetValue( v ) ?? t.GetProperty( n ).GetValue( v ));
+		return (Get( "x" ), Get( "y" ), Get( "z" ));
+	}
+
 	static void CheckCreatures( Assembly asm, Dictionary<string, object> files, MethodInfo read, Type nifType, string game )
 	{
 		var esm = asm.GetType( "Fallout.Formats.Esm", true );
@@ -607,6 +675,7 @@ static class Program
 		}
 
 		CheckCreatures( asm, files, read, nifType, game );
+		CheckTrees( asm );
 		var masterNames = (string[])asm.GetType( "Fallout.GameMount", true ).GetField( "Masters", BF ).GetValue( null );
 		var worlds = CheckWorlds( asm, files, game, masterNames );
 		CheckExteriors( asm, files, read, nifType, game, masterNames, worlds );

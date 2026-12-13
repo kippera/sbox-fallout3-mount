@@ -57,7 +57,8 @@ internal sealed class CellScene( CellEntry cell ) : SceneLoader<GameMount>
 				continue;
 			}
 
-			if ( Host.StaticModelPath( form.Model ) is not { } path ) continue;
+			var path = form.Type == "TREE" ? Host.TreeModelPath( form, item.Id ) : Host.StaticModelPath( form.Model );
+			if ( path is null ) continue;
 			if ( Model.Load( path ) is not { IsError: false } model ) continue;
 
 			var go = Placement.PlaceStatic( model, item, System.IO.Path.GetFileNameWithoutExtension( form.Model ), null );

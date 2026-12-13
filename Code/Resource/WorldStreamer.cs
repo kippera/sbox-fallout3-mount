@@ -325,8 +325,9 @@ public sealed class WorldStreamer : Component
 
 		if ( string.IsNullOrWhiteSpace( form.Model ) || form.Model.Contains( "marker", StringComparison.OrdinalIgnoreCase ) ) return;
 
-		// Trees name SpeedTree files, which have no mounted model, and drop out here
-		if ( host.StaticModelPath( form.Model ) is not { } path ) return;
+		// Trees are grown from their SpeedTree description; everything else is a mounted NIF
+		var path = form.Type == "TREE" ? host.TreeModelPath( form, item.Id ) : host.StaticModelPath( form.Model );
+		if ( path is null ) return;
 		Load( path );
 		slot.Pending.Add( new Pending( item, form, path, form.Type == "DOOR" ) );
 	}

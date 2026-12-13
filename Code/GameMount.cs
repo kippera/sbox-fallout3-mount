@@ -38,7 +38,7 @@ public sealed partial class GameMount : BaseGameMount
 
 	/// <summary>A record something can be placed from: its type, its model, and for lights the light settings and fade (brightness).</summary>
 	internal readonly record struct BaseForm( string Type, string Model, byte[] Light, float Fade = 1f, uint Sound = 0,
-		uint OpenSound = 0, uint CloseSound = 0, string Name = null );
+		uint OpenSound = 0, uint CloseSound = 0, string Name = null, TreeInfo Tree = null );
 
 	readonly Dictionary<uint, BaseForm> bases = new();
 	readonly Dictionary<uint, CellEntry> cells = new();
@@ -120,6 +120,7 @@ public sealed partial class GameMount : BaseGameMount
 		OpenMasters();
 		AddCreatures( context );
 		AddCells( context );
+		AddTrees( context );
 		AddWorlds( context );
 
 		// Which cell or world each load door is in, for the doors leading to it; read in the background, it takes a while
@@ -366,7 +367,8 @@ public sealed partial class GameMount : BaseGameMount
 						// A door's open and close sounds
 						OpenSound: record.Type == "DOOR" && record.Field( "SNAM" ) is { Length: >= 4 } open ? master.Global( BitConverter.ToUInt32( open, 0 ) ) : 0,
 						CloseSound: record.Type == "DOOR" && record.Field( "ANAM" ) is { Length: >= 4 } close ? master.Global( BitConverter.ToUInt32( close, 0 ) ) : 0,
-						Name: record.String( "FULL" ) );
+						Name: record.String( "FULL" ),
+						Tree: record.Type == "TREE" ? ReadTree( record ) : null );
 
 				// A later master (a DLC) edits a cell an earlier one made: fold its changes into the one entry
 				foreach ( var cell in master.IndexInteriors() )
@@ -633,6 +635,42 @@ public sealed partial class GameMount : BaseGameMount
 
 		lock ( attachLights ) attachLights[model] = offset;
 		return offset;
+	}
+
+	/// <summary>
+	/// A TREE record: its SpeedTree description (MODL), leaf texture (ICON), the seeds its variants grow from (SNAM)
+	/// and the size of its billboard (BNAM: width, height in game units), which is the size the tree is grown to.
+	/// </summary>
+	static TreeInfo ReadTree( EsmRecord record )
+	{
+		var seeds = record.Field( "SNAM" ) is { Length: >= 4 } snam
+			? Enumerable.Range( 0, snam.Length / 4 ).Select( i => BitConverter.ToInt32( snam, i * 4 ) ).ToArray()
+			: [0];
+		var size = record.Field( "BNAM" );
+		return new TreeInfo( record.String( "EDID" ) ?? $"{record.FormId:x8}", record.String( "MODL" ), record.String( "ICON" ), seeds,
+			size is { Length: >= 8 } ? BitConverter.ToSingle( size, 0 ) : 768f, size is { Length: >= 8 } ? BitConverter.ToSingle( size, 4 ) : 768f );
+	}
+
+	/// <summary>Every tree species as a model, grown from its first seed; its other seeds are variants below it.</summary>
+	void AddTrees( MountContext context )
+	{
+		var added = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
+		foreach ( var form in bases.Values )
+		{
+			if ( form.Tree is not { } tree || !added.Add( tree.EditorId ) ) continue;
+			context.Add( ResourceType.Model, $"trees/{Slug( tree.EditorId )}", new TreeLoader( tree, tree.Seeds[0] ) );
+		}
+	}
+
+	/// <summary>
+	/// The model for a placed tree: its species grown from one of the record's seeds, picked by the placed object's
+	/// id so neighbouring trees of a species differ, and the same tree is always the same shape.
+	/// </summary>
+	internal string TreeModelPath( BaseForm form, uint placedId )
+	{
+		if ( form.Tree is not { } tree || tree.Seeds.Length == 0 ) return null;
+		int seed = tree.Seeds[(int)(placedId % (uint)tree.Seeds.Length)];
+		return $"mount://{Ident}/trees/{Slug( tree.EditorId )}.vmdl/seed_{seed}.vmdl";
 	}
 
 	internal BaseForm? Base( uint formId ) => bases.TryGetValue( formId, out var form ) ? form : null;
