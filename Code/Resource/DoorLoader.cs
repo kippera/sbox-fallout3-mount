@@ -53,13 +53,15 @@ internal sealed class DoorLoader( string file, bool openPose = false, bool ambie
 				return;
 			}
 
-			var bind = placement.Then( o.Local );
+			// The root's own place is replaced by the placement in the game (see ModelLoader)
+			var local = depth == 0 ? Nif.Placement.Identity : o.Local;
+			var bind = placement.Then( local );
 			var name = string.IsNullOrEmpty( o.Name ) || byName.ContainsKey( o.Name ) ? $"{o.Name}_{block}" : o.Name;
 			int index = names.Count;
 			names.Add( name );
 			parents.Add( parent );
 			binds.Add( bind );
-			locals.Add( o.Local );
+			locals.Add( local );
 			byName[name] = index;
 			if ( o.Controller >= 0 ) controllers.Add( (name, o.Controller) );
 			foreach ( int child in o.Children ) Visit( child, index, bind, depth + 1 );

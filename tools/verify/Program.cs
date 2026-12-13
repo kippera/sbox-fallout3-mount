@@ -74,6 +74,24 @@ static class Program
 		Console.WriteLine( $"trees grown {grown}, failed {failed}" );
 	}
 
+	static string Describe( object v )
+	{
+		if ( v is null ) return "-";
+		var t = v.GetType();
+		var parts = new List<string>();
+		foreach ( var f in t.GetFields( BindingFlags.Public | BindingFlags.Instance ) ) parts.Add( $"{f.Name}={Short( f.GetValue( v ) )}" );
+		foreach ( var p in t.GetProperties( BindingFlags.Public | BindingFlags.Instance ) ) if ( p.GetIndexParameters().Length == 0 && p.Name != "EqualityContract" ) parts.Add( $"{p.Name}={Short( p.GetValue( v ) )}" );
+		return "{" + string.Join( " ", parts ) + "}";
+	}
+
+	static string Short( object v ) => v switch
+	{
+		null => "null",
+		float f => f.ToString( "0.###" ),
+		_ when v.GetType().Namespace == "Fallout.Formats" || v.GetType().Name.Contains( "Matrix" ) || v.GetType().Name.StartsWith( "Quaternion" ) => Describe( v ),
+		_ => v.ToString(),
+	};
+
 	static (float, float, float) Xyz( object v )
 	{
 		var t = v.GetType();
@@ -390,6 +408,15 @@ static class Program
 				else { interiorById[id] = interiorCells.Count; interiorCells.Add( cell ); }
 			}
 		}
+		if ( Environment.GetEnvironmentVariable( "INTERIOR_DOORS" ) is { Length: > 0 } doorFilter )
+		{
+			var counts = new Dictionary<string, int>( StringComparer.OrdinalIgnoreCase );
+			foreach ( var cell in interiorCells )
+				foreach ( var item in (IList)readPlaced.Invoke( FileOf( cell ), new object[] { cell, null } ) )
+					if ( (bool)Get( item, "LoadDoor" ) && bases.GetValueOrDefault( (uint)Get( item, "Base" ) ) is { } m && m.Contains( doorFilter, StringComparison.OrdinalIgnoreCase ) )
+						counts[m] = counts.GetValueOrDefault( m ) + 1;
+			foreach ( var (m, c) in counts.OrderByDescending( x => x.Value ) ) Console.WriteLine( $"  interior load door {c} x {m}" );
+		}
 		var interiorDoors = new Dictionary<uint, string>();         // door id -> cell editor id
 		var interiorDestinations = new List<uint>();
 		foreach ( var cell in interiorCells )
@@ -418,8 +445,16 @@ static class Program
 			foreach ( DictionaryEntry e in refs )
 				if ( DestinationOf( Get( e.Value, "Item1" ), Get( e.Value, "Item2" ) ) != 0 ) worldDoors[(uint)e.Key] = id;
 			bool doors = false;
+			var near = Environment.GetEnvironmentVariable( "NEAR" )?.Split( ',' ).Select( float.Parse ).ToArray();
 			foreach ( var item in (IList)readPlaced.Invoke( FileOf( kept ), new object[] { kept, null } ) )
-				if ( (bool)Get( item, "LoadDoor" ) ) { doors = true; break; }
+			{
+				if ( !(bool)Get( item, "LoadDoor" ) ) continue;
+				doors = true;
+				if ( near is null ) break;
+				var (x, y, z) = Xyz( Get( item, "Position" ) );
+				if ( bases.GetValueOrDefault( (uint)Get( item, "Base" ) ) is { } m && m.Contains( "ave", StringComparison.OrdinalIgnoreCase ) )
+					Console.WriteLine( $"  near: world {id:x} door base {(uint)Get( item, "Base" ):x8} at {x:0} {y:0} {z:0} angles {Xyz( Get( item, "Angles" ) )} model {bases.GetValueOrDefault( (uint)Get( item, "Base" ) )}" );
+			}
 			if ( id != 0x3C && !doors ) continue;
 			var editorId = (string)Get( world, "EditorId" ) ?? $"{id:x8}";
 			var slug = (string)slugOf.Invoke( null, new object[] { editorId } );
@@ -606,6 +641,39 @@ static class Program
 		}
 
 		var read = bsaType.GetMethod( "Read" );
+
+		if ( Environment.GetEnvironmentVariable( "LIST_FILES" ) is { Length: > 0 } listing )
+		{
+			foreach ( var k in files.Keys.Where( k => listing.Split( '|' ).All( part => k.Contains( part, StringComparison.OrdinalIgnoreCase ) ) ) ) Console.WriteLine( "file " + k );
+			return 0;
+		}
+
+		// DUMP_NIF=<archive path>: print one model's nodes and animations, then stop
+		if ( Environment.GetEnvironmentVariable( "DUMP_NIF" ) is { Length: > 0 } dumpName && files.Keys.FirstOrDefault( k => k.EndsWith( dumpName, StringComparison.OrdinalIgnoreCase ) ) is { } dump )
+		{
+			Console.WriteLine( "dump " + dump );
+			var dn = Activator.CreateInstance( nifType, BF, null, new object[] { read.Invoke( files[dump], new object[] { dump } ) }, null );
+			var blocksList = ((Array)nifType.GetProperty( "Blocks" ).GetValue( dn )).Cast<object>().Select( x => (string)x.GetType().GetField( "Item1" ).GetValue( x ) ).ToList();
+			for ( int i = 0; i < blocksList.Count; i++ )
+			{
+				if ( !(bool)nifType.GetMethod( "IsNode" ).Invoke( null, new object[] { blocksList[i] } ) && !(bool)nifType.GetMethod( "IsShape" ).Invoke( null, new object[] { blocksList[i] } ) ) { Console.WriteLine( $"block {i} {blocksList[i]}" ); continue; }
+				var o = nifType.GetMethod( "ReadObject" ).Invoke( dn, new object[] { i, 0, 0 } );
+				var local = o.GetType().GetField( "Local" ).GetValue( o );
+				Console.WriteLine( $"node {i} {blocksList[i]} '{o.GetType().GetField( "Name" ).GetValue( o )}' children [{string.Join( ",", (int[])o.GetType().GetField( "Children" ).GetValue( o ) )}] local {Describe( local )}" );
+			}
+			foreach ( var q in ((IEnumerable)asm.GetType( "Fallout.Formats.NifAnimation", true ).GetMethod( "ReadAll", BF ).Invoke( null, new object[] { dn } )).Cast<object>() )
+			{
+				var qt = q.GetType();
+				float s = (float)qt.GetField( "Start" ).GetValue( q ), e = (float)qt.GetField( "Stop" ).GetValue( q );
+				Console.WriteLine( $"sequence '{qt.GetField( "Name" ).GetValue( q )}' cycle {qt.GetField( "Cycle" ).GetValue( q )} {s:0.00}-{e:0.00}" );
+				foreach ( DictionaryEntry kv in (IDictionary)qt.GetField( "Tracks" ).GetValue( q ) )
+				{
+					var sample = kv.Value.GetType().GetMethod( "Sample" );
+					Console.WriteLine( $"   {kv.Key}: start {Describe( sample.Invoke( kv.Value, new object[] { s } ) )}  end {Describe( sample.Invoke( kv.Value, new object[] { e } ) )}" );
+				}
+			}
+			return 0;
+		}
 		var readObject = nifType.GetMethod( "ReadObject" );
 		var readGeometry = nifType.GetMethod( "ReadGeometry" );
 		var readSurface = nifType.GetMethod( "ReadSurface" );
@@ -613,6 +681,7 @@ static class Program
 		var isShape = nifType.GetMethod( "IsShape" );
 		var typeOf = nifType.GetMethod( "TypeOf" );
 
+		int turnedRoots = 0;
 		int withManager = 0, nodeAnimated = 0, looped = 0, loopingManager = 0, stillContainers = 0;
 		var readAll = asm.GetType( "Fallout.Formats.NifAnimation", true ).GetMethod( "ReadAll", BF );
 		var nodeLoop = asm.GetType( "Fallout.Formats.NifAnimation", true ).GetMethod( "NodeLoop", BF );
@@ -669,6 +738,12 @@ static class Program
 					}
 				}
 				triangles += modelTris;
+				{
+					var root = readObject.Invoke( nif, new object[] { 0, 0, 0 } );
+					var lp = root.GetType().GetField( "Local" ).GetValue( root );
+					var rm = Describe( lp.GetType().GetProperty( "Rotation" ).GetValue( lp ) );
+					if ( !rm.Contains( "M00=1 M01=0 M02=0 M10=0 M11=1 M12=0" ) ) { if ( turnedRoots++ < 4 ) Console.WriteLine( $"  turned root {file}" ); }
+				}
 				if ( modelTris == 0 ) empty++;
 
 				// Models that animate themselves where they stand: the node-controller loop the ambient loader builds
@@ -710,6 +785,7 @@ static class Program
 		var worlds = CheckWorlds( asm, files, game, masterNames );
 		CheckExteriors( asm, files, read, nifType, game, masterNames, worlds );
 		Console.WriteLine( $"models {models}: failed {failed}, nothing to draw {empty}; shapes {shapes}, triangles {triangles}" );
+		Console.WriteLine( $"models whose root node is turned (the game ignores it): {turnedRoots}" );
 		Console.WriteLine( $"animated models: controller manager {withManager} (with a looping sequence {loopingManager}, containers waiting {stillContainers}); node controllers {nodeAnimated}, looping clip built {looped}" );
 		Console.WriteLine( $"shapes with a texture {textured} (missing from the archives {missingTexture}), without {untextured}" );
 		foreach ( var (m, c) in errors.OrderByDescending( x => x.Value ).Take( 8 ) ) Console.WriteLine( $"  ! {c} x {m}" );
