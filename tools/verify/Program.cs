@@ -655,6 +655,18 @@ static class Program
 			return 0;
 		}
 
+		// EXTRACT=<a|b|...> OUT=<dir>: copy archive files whose path ends with one of these into a folder, then stop
+		if ( Environment.GetEnvironmentVariable( "EXTRACT" ) is { Length: > 0 } wanted && Environment.GetEnvironmentVariable( "OUT" ) is { Length: > 0 } outDir )
+		{
+			foreach ( var end in wanted.Split( '|' ) )
+				foreach ( var k in files.Keys.Where( k => k.EndsWith( end, StringComparison.OrdinalIgnoreCase ) ) )
+				{
+					File.WriteAllBytes( Path.Combine( outDir, Path.GetFileName( k ) ), (byte[])read.Invoke( files[k], new object[] { k } ) );
+					Console.WriteLine( "extracted " + k );
+				}
+			return 0;
+		}
+
 		// DUMP_NIF=<archive path>: print one model's nodes and animations, then stop
 		if ( Environment.GetEnvironmentVariable( "DUMP_NIF" ) is { Length: > 0 } dumpName && files.Keys.FirstOrDefault( k => k.EndsWith( dumpName, StringComparison.OrdinalIgnoreCase ) ) is { } dump )
 		{
