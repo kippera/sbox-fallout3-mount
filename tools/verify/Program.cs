@@ -134,7 +134,7 @@ static class Program
 		int placedTotal = 0, unknownBase = 0, missingModel = 0, withModel = 0;
 		foreach ( var (file, cell) in cells )
 		{
-			var placed = (IList)esmType.GetMethod( "ReadPlaced" ).Invoke( file, new object[] { cell } );
+			var placed = (IList)esmType.GetMethod( "ReadPlaced" ).Invoke( file, new object[] { cell, null } );
 			foreach ( var item in placed )
 			{
 				placedTotal++;
@@ -148,6 +148,367 @@ static class Program
 			if ( name != null && (name.StartsWith( "Vault101" ) || Array.IndexOf( Watched, name ) >= 0) ) Console.WriteLine( $"    {name}: {placed.Count} objects" );
 		}
 		Console.WriteLine( $"interior cells {cells.Count}, base records {bases.Count}; placed objects {placedTotal}: with a model {withModel}, model missing {missingModel}, base not found {unknownBase}" );
+	}
+
+	// The worlds: every master's WRLD groups merged by form id, as the mount does, then the Wasteland's cells, land,
+	// persistent doors, enable parents across the persistent cell, and the landscape textures its land names
+	static Dictionary<uint, object> CheckWorlds( Assembly asm, Dictionary<string, object> files, string game, string[] masters )
+	{
+		var esmType = asm.GetType( "Fallout.Formats.EsmFile", true );
+		var worldType = asm.GetType( "Fallout.Formats.WorldEntry", true );
+		var cellType = asm.GetType( "Fallout.Formats.CellEntry", true );
+		var recordType = asm.GetType( "Fallout.Formats.EsmRecord", true );
+		var landType = asm.GetType( "Fallout.Formats.Land", true );
+		var overrideWorld = worldType.GetMethod( "Override" );
+		var readLand = esmType.GetMethod( "ReadLand" );
+		var readRefs = esmType.GetMethod( "ReadRefs" );
+		var readPlaced = esmType.GetMethod( "ReadPlaced" );
+		var global = esmType.GetMethod( "Global" );
+		var field = recordType.GetMethod( "Field" );
+		var decode = landType.GetMethod( "Decode" );
+
+		var worlds = new Dictionary<uint, object>();
+		var textures = new Dictionary<uint, (object File, object Record)>();
+		var ltex = new HashSet<string> { "LTEX", "TXST" };
+		foreach ( var master in masters )
+		{
+			var path = Path.Combine( game, "Data", master );
+			if ( !File.Exists( path ) ) continue;
+			var file = Activator.CreateInstance( esmType, BF, null, new object[] { File.OpenRead( path ), master, masters }, null );
+			foreach ( var world in (IList)esmType.GetMethod( "IndexWorlds" ).Invoke( file, null ) )
+			{
+				uint id = (uint)worldType.GetField( "FormId" ).GetValue( world );
+				if ( worlds.TryGetValue( id, out var older ) ) overrideWorld.Invoke( older, new object[] { world } );
+				else worlds[id] = world;
+			}
+			foreach ( var record in (IList)esmType.GetMethod( "ReadTopGroups" ).Invoke( file, new object[] { ltex } ) )
+				textures[(uint)recordType.GetField( "FormId" ).GetValue( record )] = (file, record);
+		}
+		Console.WriteLine( $"worlds {worlds.Count}: " + string.Join( ", ", worlds.Values.Select( w =>
+			$"{worldType.GetField( "EditorId" ).GetValue( w )} {((IDictionary)worldType.GetField( "Cells" ).GetValue( w )).Count}" ) ) );
+
+		if ( !worlds.TryGetValue( 0x3C, out var wasteland ) ) { Console.WriteLine( "  ! no Wasteland" ); return worlds; }
+		var cells = (IDictionary)worldType.GetField( "Cells" ).GetValue( wasteland );
+		var persistentCell = worldType.GetField( "Persistent" ).GetValue( wasteland );
+		object FileOf( object cell ) => cellType.GetField( "File" ).GetValue( cell );
+
+		var persistentRefs = persistentCell == null ? null : (IDictionary)readRefs.Invoke( FileOf( persistentCell ), new object[] { persistentCell } );
+		int loadDoors = 0;
+		if ( persistentCell != null )
+			foreach ( var item in (IList)readPlaced.Invoke( FileOf( persistentCell ), new object[] { persistentCell, null } ) )
+				if ( (bool)item.GetType().GetProperty( "LoadDoor" ).GetValue( item ) ) loadDoors++;
+		int allLoadDoors = 0;
+		if ( persistentRefs != null )
+			foreach ( var value in persistentRefs.Values )
+			{
+				var record = value.GetType().GetField( "Item2" ).GetValue( value );
+				if ( field.Invoke( record, new object[] { "XTEL" } ) != null ) allLoadDoors++;
+			}
+		Console.WriteLine( $"Wasteland: grid cells {cells.Count}, persistent cell {(persistentCell != null ? "yes" : "no")} " +
+			$"({persistentRefs?.Count ?? 0} objects, load doors {allLoadDoors}, of them enabled at the start {loadDoors})" );
+
+		int lands = 0, failed = 0, maxLayers = 0, outerParents = 0, resolved = 0;
+		var allRefs = new HashSet<uint>();
+		var unresolved = new List<uint>();
+		var used = new HashSet<uint>();
+		string origin = null;
+		foreach ( DictionaryEntry entry in cells )
+		{
+			var cell = entry.Value;
+			var file = FileOf( cell );
+
+			// Enable parents outside the cell itself, which the persistent cell should hold
+			var refs = (IDictionary)readRefs.Invoke( file, new object[] { cell } );
+			foreach ( uint key in refs.Keys ) allRefs.Add( key );
+			foreach ( var value in refs.Values )
+			{
+				var refFile = value.GetType().GetField( "Item1" ).GetValue( value );
+				var record = value.GetType().GetField( "Item2" ).GetValue( value );
+				if ( !(field.Invoke( record, new object[] { "XESP" } ) is byte[] xesp) || xesp.Length < 4 ) continue;
+				uint parent = (uint)global.Invoke( refFile, new object[] { BitConverter.ToUInt32( xesp, 0 ) } );
+				if ( refs.Contains( parent ) ) continue;
+				outerParents++;
+				if ( persistentRefs != null && persistentRefs.Contains( parent ) ) resolved++;
+				else unresolved.Add( parent );
+			}
+
+			var land = readLand.Invoke( file, new object[] { cell } );
+			if ( land == null ) continue;
+			lands++;
+			try
+			{
+				var data = decode.Invoke( null, new object[] { land.GetType().GetField( "Item1" ).GetValue( land ), land.GetType().GetField( "Item2" ).GetValue( land ) } );
+				var dataType = data.GetType();
+				if ( (int)cellType.GetField( "X" ).GetValue( cell ) == 0 && (int)cellType.GetField( "Y" ).GetValue( cell ) == 0 )
+					origin = $"{dataType.GetField( "MinHeight" ).GetValue( data )}/{dataType.GetField( "MaxHeight" ).GetValue( data )}";
+				foreach ( var quadrant in (Array)dataType.GetField( "Quadrants" ).GetValue( data ) )
+				{
+					var qt = quadrant.GetType();
+					used.Add( (uint)qt.GetField( "BaseTexture" ).GetValue( quadrant ) );
+					var layers = (uint[])qt.GetField( "Layers" ).GetValue( quadrant );
+					maxLayers = Math.Max( maxLayers, layers.Length );
+					foreach ( var layer in layers ) used.Add( layer );
+				}
+			}
+			catch ( Exception e )
+			{
+				if ( failed++ < 3 ) Console.WriteLine( "  ! land: " + (e.InnerException ?? e).Message );
+			}
+		}
+		Console.WriteLine( $"  LAND {lands} (failed to decode {failed}); cell 0,0 heights min/max {origin ?? "?"}; most layers in a quadrant {maxLayers}" );
+		int elsewhere = unresolved.Count( allRefs.Contains );
+		Console.WriteLine( $"  enable parents outside their cell {outerParents}: in the persistent cell {resolved}, in another cell {elsewhere}, " +
+			$"nowhere in the world {unresolved.Count - elsewhere}" );
+
+		// Each landscape texture (LTEX) names a texture set (TXST, TNAM) whose first texture is the diffuse map
+		var missing = new List<uint>();
+		used.Remove( 0 );
+		foreach ( var id in used.OrderBy( x => x ) )
+		{
+			string texture = null;
+			if ( textures.TryGetValue( id, out var lt ) && field.Invoke( lt.Record, new object[] { "TNAM" } ) is byte[] tnam && tnam.Length >= 4
+				&& textures.TryGetValue( (uint)global.Invoke( lt.File, new object[] { BitConverter.ToUInt32( tnam, 0 ) } ), out var set ) )
+				texture = (string)recordType.GetMethod( "String" ).Invoke( set.Record, new object[] { "TX00" } );
+			var key = texture == null ? null : "textures\\" + texture.Replace( '/', '\\' ).TrimStart( '\\' );
+			if ( key == null || !files.ContainsKey( key ) ) missing.Add( id );
+		}
+		Console.WriteLine( $"  landscape textures used {used.Count}, without a texture: " + string.Join( ", ", missing.Select( x => $"{x:x}" ) ) );
+		return worlds;
+	}
+
+	// The exterior side of the worlds: which world scenes the mount registers, where every world load door leads,
+	// what the Wasteland's placed objects resolve to, land seams, the DLC overrides and the distant (LOD) models
+	static void CheckExteriors( Assembly asm, Dictionary<string, object> files, MethodInfo read, Type nifType, string game, string[] masters,
+		Dictionary<uint, object> worlds )
+	{
+		if ( worlds == null || worlds.Count == 0 ) return;
+		var esmType = asm.GetType( "Fallout.Formats.EsmFile", true );
+		var worldType = asm.GetType( "Fallout.Formats.WorldEntry", true );
+		var cellType = asm.GetType( "Fallout.Formats.CellEntry", true );
+		var recordType = asm.GetType( "Fallout.Formats.EsmRecord", true );
+		var landType = asm.GetType( "Fallout.Formats.Land", true );
+		var mountType = asm.GetType( "Fallout.GameMount", true );
+		var placeable = (IReadOnlySet<string>)mountType.GetField( "PlaceableTypes", BF ).GetValue( null );
+		var slugOf = mountType.GetMethod( "Slug", BF );
+		var readRefs = esmType.GetMethod( "ReadRefs" );
+		var readPlaced = esmType.GetMethod( "ReadPlaced" );
+		var readLand = esmType.GetMethod( "ReadLand" );
+		var global = esmType.GetMethod( "Global" );
+		var field = recordType.GetMethod( "Field" );
+		var decode = landType.GetMethod( "Decode" );
+		object Get( object o, string name ) => o.GetType().GetField( name, BF ) is FieldInfo f ? f.GetValue( o ) : o.GetType().GetProperty( name, BF ).GetValue( o );
+		object FileOf( object cell ) => cellType.GetField( "File" ).GetValue( cell );
+		uint DestinationOf( object refFile, object record ) =>
+			field.Invoke( record, new object[] { "XTEL" } ) is byte[] xtel && xtel.Length >= 4 ? (uint)global.Invoke( refFile, new object[] { BitConverter.ToUInt32( xtel, 0 ) } ) : 0;
+
+		// Base records and every interior load door, as the mount's door index sees them
+		var bases = new Dictionary<uint, string>();
+		var interiorCells = new List<object>();
+		var interiorById = new Dictionary<uint, int>();
+		var overrideCell = cellType.GetMethod( "Override" );
+		foreach ( var master in masters )
+		{
+			var path = Path.Combine( game, "Data", master );
+			if ( !File.Exists( path ) ) continue;
+			var file = Activator.CreateInstance( esmType, BF, null, new object[] { File.OpenRead( path ), master, masters }, null );
+			foreach ( var record in (IList)esmType.GetMethod( "ReadTopGroups" ).Invoke( file, new object[] { placeable } ) )
+				bases[(uint)Get( record, "FormId" )] = (string)recordType.GetMethod( "String" ).Invoke( record, new object[] { "MODL" } ) ?? "";
+			foreach ( var cell in (IList)esmType.GetMethod( "IndexInteriors" ).Invoke( file, null ) )
+			{
+				uint id = (uint)Get( cell, "FormId" );
+				if ( interiorById.TryGetValue( id, out int at ) ) overrideCell.Invoke( interiorCells[at], new object[] { cell } );
+				else { interiorById[id] = interiorCells.Count; interiorCells.Add( cell ); }
+			}
+		}
+		var interiorDoors = new Dictionary<uint, string>();         // door id -> cell editor id
+		var interiorDestinations = new List<uint>();
+		foreach ( var cell in interiorCells )
+		{
+			var refs = (IDictionary)readRefs.Invoke( FileOf( cell ), new object[] { cell } );
+			foreach ( DictionaryEntry e in refs )
+			{
+				uint to = DestinationOf( Get( e.Value, "Item1" ), Get( e.Value, "Item2" ) );
+				if ( to == 0 ) continue;
+				interiorDoors[(uint)e.Key] = (string)Get( cell, "EditorId" ) ?? "";
+				interiorDestinations.Add( to );
+			}
+		}
+
+		// Each world's persistent objects, and which worlds get a scene (a load door in the persistent cell, or the Wasteland)
+		var persistentRefs = new Dictionary<uint, IDictionary>();
+		var worldDoors = new Dictionary<uint, uint>();              // door id -> world
+		var scenes = new List<string>();
+		var usedSlugs = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
+		foreach ( var (id, world) in worlds.OrderBy( x => x.Key ) )
+		{
+			var kept = Get( world, "Persistent" );
+			if ( kept == null ) continue;
+			var refs = (IDictionary)readRefs.Invoke( FileOf( kept ), new object[] { kept } );
+			persistentRefs[id] = refs;
+			foreach ( DictionaryEntry e in refs )
+				if ( DestinationOf( Get( e.Value, "Item1" ), Get( e.Value, "Item2" ) ) != 0 ) worldDoors[(uint)e.Key] = id;
+			bool doors = false;
+			foreach ( var item in (IList)readPlaced.Invoke( FileOf( kept ), new object[] { kept, null } ) )
+				if ( (bool)Get( item, "LoadDoor" ) ) { doors = true; break; }
+			if ( id != 0x3C && !doors ) continue;
+			var editorId = (string)Get( world, "EditorId" ) ?? $"{id:x8}";
+			var slug = (string)slugOf.Invoke( null, new object[] { editorId } );
+			if ( slug.Length == 0 || !usedSlugs.Add( slug ) ) slug = $"{slug}_{id:x8}";
+			scenes.Add( "worlds/" + slug );
+		}
+		Console.WriteLine( $"world scenes {scenes.Count}: " + string.Join( ", ", scenes ) );
+
+		// Where every world load door leads
+		int toInterior = 0, toSameWorld = 0, toOtherWorld = 0, nowhere = 0, wastelandToInterior = 0;
+		foreach ( var (id, refs) in persistentRefs )
+			foreach ( DictionaryEntry e in refs )
+			{
+				uint to = DestinationOf( Get( e.Value, "Item1" ), Get( e.Value, "Item2" ) );
+				if ( to == 0 ) continue;
+				if ( interiorDoors.ContainsKey( to ) ) { toInterior++; if ( id == 0x3C ) wastelandToInterior++; }
+				else if ( worldDoors.TryGetValue( to, out var other ) ) { if ( other == id ) toSameWorld++; else toOtherWorld++; }
+				else nowhere++;
+			}
+		int interiorToWasteland = interiorDestinations.Count( d => worldDoors.TryGetValue( d, out var w ) && w == 0x3C );
+		int interiorToWorlds = interiorDestinations.Count( worldDoors.ContainsKey );
+		Console.WriteLine( $"world load doors {worldDoors.Count}: to an interior {toInterior}, to the same world {toSameWorld}, to another world {toOtherWorld}, unresolved {nowhere}" );
+		Console.WriteLine( $"  Wasteland -> interior {wastelandToInterior}, interior -> Wasteland {interiorToWasteland}; interior doors into any world {interiorToWorlds}" );
+
+		if ( !worlds.TryGetValue( 0x3C, out var wasteland ) || !persistentRefs.TryGetValue( 0x3C, out var outer ) ) return;
+		var cells = (IDictionary)Get( wasteland, "Cells" );
+
+		// Every Wasteland object, temporary and persistent, against the archives
+		int placedTotal = 0, rawRefs = 0, withModel = 0, trees = 0, missingModel = 0, noModel = 0, unknownBase = 0, multiPart = 0, failed = 0;
+		var landFrom = new Dictionary<string, int>();
+		var cellAt = new Dictionary<(int, int), object>();
+		void Count( IList placed )
+		{
+			foreach ( var item in placed )
+			{
+				placedTotal++;
+				if ( !bases.TryGetValue( (uint)Get( item, "Base" ), out var model ) ) { unknownBase++; continue; }
+				if ( model.Length == 0 ) { noModel++; continue; }
+				if ( model.EndsWith( ".spt", StringComparison.OrdinalIgnoreCase ) ) { trees++; continue; }
+				if ( files.ContainsKey( "meshes\\" + model.Replace( '/', '\\' ).TrimStart( '\\' ) ) ) withModel++; else missingModel++;
+			}
+		}
+		var timer = System.Diagnostics.Stopwatch.StartNew();
+		var keptCell = Get( wasteland, "Persistent" );
+		Count( (IList)readPlaced.Invoke( FileOf( keptCell ), new object[] { keptCell, null } ) );
+		foreach ( DictionaryEntry entry in cells )
+		{
+			var cell = entry.Value;
+			cellAt[((int)Get( cell, "X" ), (int)Get( cell, "Y" ))] = cell;
+			if ( ((IList)Get( cell, "Parts" )).Count > 1 ) multiPart++;
+			try
+			{
+				rawRefs += ((IDictionary)readRefs.Invoke( FileOf( cell ), new object[] { cell } )).Count;
+				Count( (IList)readPlaced.Invoke( FileOf( cell ), new object[] { cell, outer } ) );
+				if ( readLand.Invoke( FileOf( cell ), new object[] { cell } ) is object land )
+				{
+					var name = (string)esmType.GetProperty( "Name" ).GetValue( Get( land, "Item1" ) );
+					landFrom[name] = landFrom.GetValueOrDefault( name ) + 1;
+				}
+			}
+			catch ( Exception e )
+			{
+				if ( failed++ < 3 ) Console.WriteLine( "  ! cell: " + (e.InnerException ?? e).Message );
+			}
+		}
+		Console.WriteLine( $"Wasteland objects {placedTotal} (persistent + {rawRefs} temporary refs before dropping disabled/deleted, failed cells {failed}): " +
+			$"model in the archives {withModel}, SpeedTree {trees}, model missing {missingModel}, no model {noModel}, base not found {unknownBase}; read in {timer.ElapsedMilliseconds} ms" );
+		Console.WriteLine( $"  cells with DLC copies {multiPart}; LAND by master: " + string.Join( ", ", landFrom.Select( x => $"{x.Key} {x.Value}" ) ) );
+
+		// Land around the origin: unit normals, and seams against the north and east neighbours
+		var decoded = new Dictionary<(int, int), object>();
+		object Decoded( int x, int y )
+		{
+			if ( decoded.TryGetValue( (x, y), out var d ) ) return d;
+			d = null;
+			if ( cellAt.TryGetValue( (x, y), out var cell ) && readLand.Invoke( FileOf( cell ), new object[] { cell } ) is object land )
+				d = decode.Invoke( null, new object[] { Get( land, "Item1" ), Get( land, "Item2" ) } );
+			return decoded[(x, y)] = d;
+		}
+		int northEdges = 0, northOff = 0, eastEdges = 0, eastOff = 0, badNormals = 0;
+		float northWorst = 0, eastWorst = 0;
+		for ( int x = -5; x <= 5; x++ )
+			for ( int y = -5; y <= 5; y++ )
+			{
+				var here = Decoded( x, y );
+				if ( here == null ) continue;
+				var h = (float[])Get( here, "Heights" );
+				foreach ( var n in (Array)Get( here, "Normals" ) )
+				{
+					float nx = (float)Get( n, "x" ), ny = (float)Get( n, "y" ), nz = (float)Get( n, "z" );
+					if ( Math.Abs( nx * nx + ny * ny + nz * nz - 1 ) > 1e-3f ) badNormals++;
+				}
+				if ( Decoded( x, y + 1 ) is object north )
+				{
+					var hn = (float[])Get( north, "Heights" );
+					northEdges++;
+					float worst = 0;
+					for ( int c = 0; c < 33; c++ ) worst = Math.Max( worst, Math.Abs( h[32 * 33 + c] - hn[c] ) );
+					if ( worst > 0 ) northOff++;
+					northWorst = Math.Max( northWorst, worst );
+				}
+				if ( Decoded( x + 1, y ) is object east )
+				{
+					var he = (float[])Get( east, "Heights" );
+					eastEdges++;
+					float worst = 0;
+					for ( int r = 0; r < 33; r++ ) worst = Math.Max( worst, Math.Abs( h[r * 33 + 32] - he[r * 33] ) );
+					if ( worst > 16 ) eastOff++;
+					eastWorst = Math.Max( eastWorst, worst );
+				}
+			}
+		Console.WriteLine( $"  seams in -5..5: north edges {northEdges} (not equal {northOff}, worst {northWorst}), east edges {eastEdges} (over 16 apart {eastOff}, worst {eastWorst}); non-unit normals {badNormals}" );
+
+		// Distant land and building blocks
+		var lod = "meshes\\landscape\\lod\\wasteland\\";
+		// "wasteland.level8.x-4.y12.nif": exactly world, level, x, y, extension (no ".high." or ".postapocalypse.")
+		static bool Tile( string name, string level )
+		{
+			var p = name.ToLowerInvariant().Split( '.' );
+			return p.Length == 5 && p[0] == "wasteland" && p[1] == level && p[2].StartsWith( "x" ) && int.TryParse( p[2].Substring( 1 ), out _ )
+				&& p[3].StartsWith( "y" ) && int.TryParse( p[3].Substring( 1 ), out _ ) && p[4] == "nif";
+		}
+		var level8 = files.Keys.Where( f => f.StartsWith( lod, StringComparison.OrdinalIgnoreCase ) && f.IndexOf( '\\', lod.Length ) < 0
+			&& Tile( f.Substring( lod.Length ), "level8" ) ).ToList();
+		var blocks = files.Keys.Where( f => f.StartsWith( lod + "blocks\\", StringComparison.OrdinalIgnoreCase )
+			&& Tile( f.Substring( lod.Length + 7 ), "level4" ) ).ToList();
+		Console.WriteLine( $"  LOD: level8 tiles {level8.Count}, level4 building blocks {blocks.Count}" );
+		foreach ( var file in new[] { level8.OrderBy( f => f ).FirstOrDefault(), blocks.OrderBy( f => f ).FirstOrDefault() } )
+		{
+			if ( file == null ) continue;
+			try
+			{
+				var nif = Activator.CreateInstance( nifType, BF, null, new object[] { read.Invoke( files[file], new object[] { file } ) }, null );
+				int shapes = 0, bare = 0, tris = 0;
+				var stack = new Stack<(int, int)>(); stack.Push( (0, 0) );
+				while ( stack.Count > 0 )
+				{
+					var (block, depth) = stack.Pop();
+					var type = (string)nifType.GetMethod( "TypeOf" ).Invoke( nif, new object[] { block } );
+					if ( type == null || depth > 64 ) continue;
+					bool node = (bool)nifType.GetMethod( "IsNode" ).Invoke( null, new object[] { type } ), shape = (bool)nifType.GetMethod( "IsShape" ).Invoke( null, new object[] { type } );
+					if ( !node && !shape ) continue;
+					var a = new object[] { block, 0, 0 };
+					var o = nifType.GetMethod( "ReadObject" ).Invoke( nif, a );
+					foreach ( int child in (int[])Get( o, "Children" ) ) stack.Push( (child, depth + 1) );
+					if ( !shape ) continue;
+					var g = nifType.GetMethod( "ReadGeometry" ).Invoke( nif, new object[] { (int)a[1] } );
+					if ( g == null ) continue;
+					shapes++;
+					tris += ((IList)Get( g, "Triangles" )).Count;
+					if ( ((int[])Get( o, "Properties" )).Length == 0 ) bare++;
+				}
+				Console.WriteLine( $"    {file}: shapes {shapes}, without properties (skipped by the mount) {bare}, triangles {tris}" );
+			}
+			catch ( Exception e )
+			{
+				Console.WriteLine( $"    ! {file}: " + (e.InnerException ?? e).Message );
+			}
+		}
 	}
 
 	static int Main( string[] args )
@@ -246,6 +607,9 @@ static class Program
 		}
 
 		CheckCreatures( asm, files, read, nifType, game );
+		var masterNames = (string[])asm.GetType( "Fallout.GameMount", true ).GetField( "Masters", BF ).GetValue( null );
+		var worlds = CheckWorlds( asm, files, game, masterNames );
+		CheckExteriors( asm, files, read, nifType, game, masterNames, worlds );
 		Console.WriteLine( $"models {models}: failed {failed}, nothing to draw {empty}; shapes {shapes}, triangles {triangles}" );
 		Console.WriteLine( $"shapes with a texture {textured} (missing from the archives {missingTexture}), without {untextured}" );
 		foreach ( var (m, c) in errors.OrderByDescending( x => x.Value ).Take( 8 ) ) Console.WriteLine( $"  ! {c} x {m}" );

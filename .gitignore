@@ -11,3 +11,4 @@ bin/
 Mounts/*/thumbs/
 build/
 Assets/shaders/fallout_*.shader
+!Assets/shaders/fallout_land.shader

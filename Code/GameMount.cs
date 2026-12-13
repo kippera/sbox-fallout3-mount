@@ -65,11 +65,15 @@ public sealed partial class GameMount : BaseGameMount
 		bases.Clear();
 		cells.Clear();
 		cellScenes.Clear();
+		worlds.Clear();
+		worldScenes.Clear();
+		persistent.Clear();
 		doorIndex = null;
 		lock ( animatedDoors ) animatedDoors.Clear();
 		lock ( attachLights ) attachLights.Clear();
 		forms.Clear();
 		ClearSounds();
+		TerrainBuilder.Reset();
 		foreach ( var master in masters ) master.Dispose();
 		masters.Clear();
 		foreach ( var archive in archives ) archive.Dispose();
@@ -116,6 +120,10 @@ public sealed partial class GameMount : BaseGameMount
 		OpenMasters();
 		AddCreatures( context );
 		AddCells( context );
+		AddWorlds( context );
+
+		// Which cell or world each load door is in, for the doors leading to it; read in the background, it takes a while
+		doorIndex = GameTask.RunInThreadAsync( IndexDoors );
 
 		IsMounted = files.Count > 0;
 		return Task.CompletedTask;
@@ -299,9 +307,14 @@ public sealed partial class GameMount : BaseGameMount
 
 	/// <summary>Creatures and what they need: weapons, projectiles, explosions, impacts, lights, sounds.</summary>
 	static readonly HashSet<string> CreatureTypes = ["CREA"];
-	static readonly HashSet<string> FormTypes = ["CREA", "WEAP", "PROJ", "LIGH", "EXPL", "SOUN", "IPDS", "IPCT", "ASPC"];
+	static readonly HashSet<string> FormTypes = ["CREA", "WEAP", "PROJ", "LIGH", "EXPL", "SOUN", "IPDS", "IPCT", "ASPC",
+		// Landscape textures, and the climate, weather and water the worlds name
+		"LTEX", "TXST", "CLMT", "WTHR", "WATR"];
 
-	/// <summary>Every record creatures, weapons and sounds refer to, by global form id, with the file it came from.</summary>
+	/// <summary>
+	/// Every record creatures, weapons, sounds, landscape and weather refer to, by global form id, with the file it came
+	/// from. Only written while mounting, so worker threads may read it.
+	/// </summary>
 	readonly Dictionary<uint, (EsmFile File, EsmRecord Record)> forms = new();
 
 	/// <summary>Opens the masters once, in load order, and indexes the records everything else refers to.</summary>
@@ -378,24 +391,114 @@ public sealed partial class GameMount : BaseGameMount
 			context.Add( ResourceType.Scene, $"cells/{slug}", scene );
 			cellScenes[cell.FormId] = scene;
 		}
-
-		// Which cell each load door is in, for the doors leading to it; read in the background, it takes a while
-		doorIndex = GameTask.RunInThreadAsync( IndexDoors );
 	}
 
 	readonly Dictionary<uint, CellScene> cellScenes = new();
-	Task<Dictionary<uint, uint>> doorIndex;
 
-	Dictionary<uint, uint> IndexDoors()
+	/// <summary>The Capital Wasteland, mounted even if it had no load doors.</summary>
+	const uint Wasteland = 0x3C;
+
+	readonly Dictionary<uint, WorldEntry> worlds = new();
+	readonly Dictionary<uint, WorldScene> worldScenes = new();
+
+	/// <summary>Each world's persistent objects, and their records for the enable parents of its cells' objects.</summary>
+	readonly Dictionary<uint, (List<Placed> Placed, Dictionary<uint, (EsmFile File, EsmRecord Record)> Refs)> persistent = new();
+
+	/// <summary>
+	/// Every worldspace, merged across the masters, and a scene for each one you can walk into: one with a load door,
+	/// which leaves out the developers' test worlds. Only a world's settings and cell index are read here; its land
+	/// and objects are read cell by cell as the player moves (<see cref="WorldStreamer"/>).
+	/// </summary>
+	void AddWorlds( MountContext context )
 	{
-		var index = new Dictionary<uint, uint>();
+		var timer = System.Diagnostics.Stopwatch.StartNew();
+		foreach ( var master in masters )
+		{
+			try
+			{
+				foreach ( var world in master.IndexWorlds() )
+				{
+					if ( worlds.TryGetValue( world.FormId, out var older ) ) older.Override( world );
+					else worlds[world.FormId] = world;
+				}
+			}
+			catch ( Exception e )
+			{
+				Log.Warning( e, $"Couldn't read worlds from {master.Name}" );
+			}
+		}
+
+		var used = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
+		int cellCount = 0;
+		foreach ( var world in worlds.Values )
+		{
+			cellCount += world.Cells.Count;
+			var refs = new Dictionary<uint, (EsmFile File, EsmRecord Record)>();
+			var placed = new List<Placed>();
+			if ( world.Persistent is { } kept )
+			{
+				try
+				{
+					refs = kept.File.ReadRefs( kept );
+					placed = EsmFile.Placements( refs );
+				}
+				catch ( Exception e )
+				{
+					Log.Warning( e, $"Couldn't read the persistent objects of {world.EditorId}" );
+				}
+			}
+			persistent[world.FormId] = (placed, refs);
+
+			if ( world.FormId != Wasteland && !placed.Any( p => p.LoadDoor ) ) continue;
+			var slug = Slug( world.EditorId ?? $"{world.FormId:x8}" );
+			if ( slug.Length == 0 || !used.Add( slug ) ) slug = $"{slug}_{world.FormId:x8}";
+			var scene = new WorldScene( world );
+			context.Add( ResourceType.Scene, $"worlds/{slug}", scene );
+			worldScenes[world.FormId] = scene;
+		}
+
+		Log.Info( $"Fallout 3 mount: {worlds.Count} worlds, {cellCount} exterior cells, {worldScenes.Count} world scenes, indexed in {timer.ElapsedMilliseconds} ms" );
+	}
+
+	/// <summary>A worldspace by form id, null if unknown.</summary>
+	internal WorldEntry World( uint formId ) => worlds.TryGetValue( formId, out var world ) ? world : null;
+
+	/// <summary>A world's persistent objects and their records; empty for an unknown world.</summary>
+	internal (List<Placed> Placed, Dictionary<uint, (EsmFile File, EsmRecord Record)> Refs) PersistentOf( uint world ) =>
+		persistent.TryGetValue( world, out var kept ) ? kept : (new List<Placed>(), new Dictionary<uint, (EsmFile File, EsmRecord Record)>());
+
+	/// <summary>Where each load door is (door id to the interior cell or world holding it), and the ways into each world.</summary>
+	sealed class DoorIndex
+	{
+		public readonly Dictionary<uint, uint> Containers = new();
+
+		/// <summary>Per world: every interior load door leading into it, with the cell it's in and where it puts you.</summary>
+		public readonly Dictionary<uint, List<(string CellEditorId, Teleport To)>> Arrivals = new();
+	}
+
+	Task<DoorIndex> doorIndex;
+
+	DoorIndex IndexDoors()
+	{
+		var index = new DoorIndex();
+		var worldDoors = WorldDoors();
+		foreach ( var (door, world) in worldDoors ) index.Containers[door] = world;
+
 		foreach ( var cell in cells.Values )
 		{
 			if ( !cell.HasChildren ) continue;
 			try
 			{
 				foreach ( var item in cell.File.ReadPlaced( cell ) )
-					if ( item.LoadDoor && item.Id != 0 ) index[item.Id] = cell.FormId;
+				{
+					if ( !item.LoadDoor || item.Id == 0 ) continue;
+					index.Containers[item.Id] = cell.FormId;
+					if ( item.Destination is { } to && worldDoors.TryGetValue( to.Door, out var world ) )
+					{
+						if ( !index.Arrivals.TryGetValue( world, out var list ) ) index.Arrivals[world] = list = new();
+						list.Add( (cell.EditorId, to) );
+					}
+				}
 			}
 			catch ( Exception e )
 			{
@@ -406,13 +509,81 @@ public sealed partial class GameMount : BaseGameMount
 	}
 
 	/// <summary>
-	/// The scene a load door leads to: the cell holding the door on the other side. Null while the doors are still
-	/// being indexed, or when the other side isn't an interior cell (the wasteland isn't mounted yet).
+	/// Every load door standing in a world (they are all persistent), to the world it's in. Doors that start out
+	/// disabled count too (9 in the Wasteland, switched on by quests), so the doors leading to them still resolve.
+	/// </summary>
+	Dictionary<uint, uint> WorldDoors()
+	{
+		const uint Deleted = 0x20;
+		var doors = new Dictionary<uint, uint>();
+		foreach ( var (world, kept) in persistent )
+			foreach ( var (id, (_, record)) in kept.Refs )
+				if ( (record.Flags & Deleted) == 0 && record.Field( "XTEL" ) is not null ) doors[id] = world;
+		return doors;
+	}
+
+	/// <summary>
+	/// The scene a load door leads to: the interior cell or the world holding the door on the other side. Null while
+	/// the doors are still being indexed, or when the other side isn't mounted.
 	/// </summary>
 	internal string DoorScene( uint door )
 	{
 		if ( door == 0 || doorIndex is not { IsCompletedSuccessfully: true } done ) return null;
-		return done.Result.TryGetValue( door, out var cell ) && cellScenes.TryGetValue( cell, out var scene ) ? scene.Path : null;
+		if ( !done.Result.Containers.TryGetValue( door, out var container ) ) return null;
+		if ( cellScenes.TryGetValue( container, out var scene ) ) return scene.Path;
+		return worldScenes.TryGetValue( container, out var world ) ? world.Path : null;
+	}
+
+	/// <summary>
+	/// Where someone entering a world for the first time starts, in engine units and engine yaw: outside Vault 101
+	/// when a door from it leads into this world, else at the arrival of the door nearest the world's middle. Null if
+	/// no interior door leads into the world.
+	/// </summary>
+	internal (Vector3 Position, float Yaw)? WorldSpawn( uint world )
+	{
+		var arrivals = Arrivals( world );
+		if ( arrivals.Count == 0 ) return null;
+
+		var vault = arrivals.Where( a => a.CellEditorId?.StartsWith( "Vault101", StringComparison.OrdinalIgnoreCase ) ?? false )
+			.OrderBy( a => a.CellEditorId, StringComparer.OrdinalIgnoreCase ).ToList();
+		var (_, to) = vault.Count > 0 ? vault[0] : arrivals.OrderBy( a => new Vector2( a.To.Position.x, a.To.Position.y ).Length ).First();
+		return (ToEngine( to.Position ), 90f - to.Angles.z.RadianToDegree());
+	}
+
+	/// <summary>
+	/// The interior load doors leading into a world. Taken from the door index once it's done; until then the
+	/// Vault 101 cells are read directly (quick), then every cell. Nothing here waits on the background task: its
+	/// completion is posted to the main thread, which may be the one asking.
+	/// </summary>
+	List<(string CellEditorId, Teleport To)> Arrivals( uint world )
+	{
+		if ( doorIndex is { IsCompletedSuccessfully: true } done )
+			return done.Result.Arrivals.TryGetValue( world, out var known ) ? known : new();
+
+		var worldDoors = WorldDoors();
+		var found = new List<(string CellEditorId, Teleport To)>();
+		void Scan( IEnumerable<CellEntry> list )
+		{
+			foreach ( var cell in list )
+			{
+				if ( !cell.HasChildren ) continue;
+				try
+				{
+					foreach ( var item in cell.File.ReadPlaced( cell ) )
+						if ( item.LoadDoor && item.Destination is { } to && worldDoors.TryGetValue( to.Door, out var into ) && into == world )
+							found.Add( (cell.EditorId, to) );
+				}
+				catch ( Exception e )
+				{
+					Log.Warning( e, $"Couldn't read the doors of {cell.EditorId}" );
+				}
+			}
+		}
+
+		bool IsVault( CellEntry c ) => c.EditorId?.StartsWith( "Vault101", StringComparison.OrdinalIgnoreCase ) ?? false;
+		Scan( cells.Values.Where( IsVault ) );
+		if ( found.Count == 0 ) Scan( cells.Values.Where( c => !IsVault( c ) ) );
+		return found;
 	}
 
 	/// <summary>The scene path of a cell, for its arrival point to know itself.</summary>
@@ -469,7 +640,8 @@ public sealed partial class GameMount : BaseGameMount
 	/// <summary>The mounted model for a base record's model path, built for standing still with exact collision.</summary>
 	internal string StaticModelPath( string model )
 	{
-		if ( string.IsNullOrWhiteSpace( model ) ) return null;
+		// Only NIF models are mounted; trees name SpeedTree files (.spt), which aren't
+		if ( string.IsNullOrWhiteSpace( model ) || !model.EndsWith( ".nif", StringComparison.OrdinalIgnoreCase ) ) return null;
 		var file = $"meshes\\{model.Replace( '/', '\\' ).TrimStart( '\\' )}";
 		return files.ContainsKey( file ) ? $"mount://{Ident}/{MountPath( file )}.vmdl/static.vmdl" : null;
 	}

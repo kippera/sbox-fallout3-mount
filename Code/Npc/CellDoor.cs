@@ -34,7 +34,7 @@ public sealed class CellDoor : Component, Component.IPressable
 		if ( !LoadDoor ) return new IPressable.Tooltip( Label, "door_front", open ? "Close" : "Open", true, this );
 
 		bool known = GameMount.Current?.DoorScene( DestinationDoor ) is not null;
-		return new IPressable.Tooltip( Label, "door_front", known ? "Go through" : "Leads outside (not mounted yet)", known, this );
+		return new IPressable.Tooltip( Label, "door_front", known ? "Go through" : "Leads somewhere not mounted", known, this );
 	}
 
 	bool IPressable.Press( IPressable.Event e )

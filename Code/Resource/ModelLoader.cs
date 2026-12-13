@@ -18,15 +18,29 @@ internal sealed class ModelLoader( string file, bool exact = false ) : ResourceL
 		[VertexLayout.Color] public Color32 Color;
 	}
 
+	/// <summary>One surface's (later one material's) vertices and triangles.</summary>
 	sealed class Batch
 	{
-		public Material Material;
 		public readonly List<Vertex> Vertices = new();
 		public readonly List<int> Indices = new();
 	}
 
+	/// <summary>Everything read from the NIF, before any material or model is made: safe to build on a worker thread.</summary>
+	sealed class Parsed
+	{
+		public readonly List<(Nif.Surface Surface, Batch Batch)> Batches = new();
+		public readonly List<Vector3> Points = new();
+		public readonly List<int> PointIndices = new();
+		public BBox Bounds = new() { Mins = float.MaxValue, Maxs = float.MinValue };
+		public bool Havok;
+		public uint? HavokMaterial;
+	}
+
 	/// <summary>Props longer than this, in inches (about 2.5 metres), collide with their real shape instead of a hull.</summary>
 	const float LargeProp = 100f;
+
+	/// <summary>The distant landscape and building blocks. Their water and helper shapes have no properties and would draw white.</summary>
+	const string LodFolder = "meshes\\landscape\\lod\\";
 
 	/// <summary>"static.vmdl" below a model is the same model with exact collision, for placing in levels.</summary>
 	protected override ResourceLoader ResolveChild( string name, out ResourceType type )
@@ -39,18 +53,63 @@ internal sealed class ModelLoader( string file, bool exact = false ) : ResourceL
 		return null;
 	}
 
+	/// <summary>A NIF read ahead on a worker thread by <see cref="LoadStreamed"/>, for the next load to build from.</summary>
+	volatile Task<Parsed> prepared;
+	volatile bool built;
+
 	protected override object Load()
 	{
+		// A worker read that already finished is used; one still running is not waited for, as its completion is
+		// posted to the main thread this is blocking
+		var pending = prepared;
+		prepared = null;
+		return Build( pending is { IsCompletedSuccessfully: true } ? pending.Result : Parse() );
+	}
+
+	/// <summary>
+	/// Builds from the worker read <see cref="LoadStreamed"/> started, without blocking. Without one this is the plain
+	/// synchronous load: a synchronous caller (a cell scene being built, the spawn menu) is never made to pump the
+	/// main thread while it waits.
+	/// </summary>
+	protected override async Task<object> LoadAsync()
+	{
+		var pending = prepared;
+		if ( pending is null ) return Load();
+
+		Parsed parsed;
+		try { parsed = await pending; }
+		finally { prepared = null; }
+
+		if ( !ThreadSafe.IsMainThread ) await GameTask.MainThread();
+		return Build( parsed );
+	}
+
+	/// <summary>
+	/// <see cref="Model.LoadAsync(string)"/> for a mounted Fallout model, with the NIF read and its geometry worked out
+	/// on a worker thread first, so the world streamer never stalls a frame on a big model. Main thread only.
+	/// </summary>
+	internal static Task<Model> LoadStreamed( GameMount host, string path )
+	{
+		if ( host?.GetByPath( path ) is ModelLoader { built: false, prepared: null } loader )
+			loader.prepared = GameTask.RunInThreadAsync( loader.Parse );
+		return Model.LoadAsync( path );
+	}
+
+	/// <summary>The NIF's visible shapes as vertex and index lists per surface, plus collision points. No engine resources.</summary>
+	Parsed Parse()
+	{
 		var nif = new Nif( Host.Read( file ) );
+		var parsed = new Parsed();
+		bool lod = file.StartsWith( LodFolder, StringComparison.OrdinalIgnoreCase );
 
 		// The game only blocks movement where a model has Havok collision. Paper, litter, hanging lights, fungus and
 		// decals have none, so in a level they stay out of the player's way (bullets still hit them, by the trace mesh).
-		bool havok = nif.Blocks.Any( b => b.Type is "bhkCollisionObject" or "bhkSPCollisionObject" or "bhkBlendCollisionObject" );
+		parsed.Havok = nif.Blocks.Any( b => b.Type is "bhkCollisionObject" or "bhkSPCollisionObject" or "bhkBlendCollisionObject" );
 
-		var batches = new Dictionary<Material, Batch>();
-		var points = new List<Vector3>();
-		var pointIndices = new List<int>();
-		var bounds = new BBox { Mins = float.MaxValue, Maxs = float.MinValue };
+		var batches = new Dictionary<Nif.Surface, Batch>();
+		var points = parsed.Points;
+		var pointIndices = parsed.PointIndices;
+		var shapes = new List<(int Block, Nif.AvObject Object, int Data, int Skin, Nif.Placement Placement)>();
 
 		// Node placements, so skinned shapes can find their bones
 		var placements = new Dictionary<int, Nif.Placement>();
@@ -72,13 +131,15 @@ internal sealed class ModelLoader( string file, bool exact = false ) : ResourceL
 			foreach ( int child in o.Children ) Visit( child, placement, depth + 1 );
 
 			if ( Nif.IsShape( type ) )
-				pendingShapes.Add( (block, o, dataBlock, skinBlock, placement) );
+				shapes.Add( (block, o, dataBlock, skinBlock, placement) );
 		}
 
 		Visit( 0, Nif.Placement.Identity, 0 );
 
-		foreach ( var (block, o, dataBlock, skinBlock, placement) in pendingShapes )
+		foreach ( var (block, o, dataBlock, skinBlock, placement) in shapes )
 		{
+			if ( lod && (o.Properties is null || o.Properties.Length == 0) ) continue;
+
 			var geometry = nif.ReadGeometry( dataBlock );
 			if ( geometry is null || geometry.Triangles.Count == 0 ) continue;
 
@@ -92,10 +153,11 @@ internal sealed class ModelLoader( string file, bool exact = false ) : ResourceL
 				place = bind;
 
 			var surface = nif.ReadSurface( o.Properties );
-			var material = Host.GetMaterial( surface );
-
-			if ( !batches.TryGetValue( material, out var batch ) )
-				batches[material] = batch = new Batch { Material = material };
+			if ( !batches.TryGetValue( surface, out var batch ) )
+			{
+				batches[surface] = batch = new Batch();
+				parsed.Batches.Add( (surface, batch) );
+			}
 
 			// Only solid surfaces collide: glass, glows, light shafts and painted darkness are see-through and walk-through
 			bool solid = GameMount.BlendMode( surface ) == 0;
@@ -111,7 +173,7 @@ internal sealed class ModelLoader( string file, bool exact = false ) : ResourceL
 				var colour = i < geometry.Colors.Length ? MeshTools.ToColor32( geometry.Colors[i] ) : new Color32( 255, 255, 255, 255 );
 				batch.Vertices.Add( new Vertex { Position = position, Normal = normal, Uv = uv, Color = colour } );
 				if ( solid ) points.Add( position );
-				bounds = bounds.AddPoint( position );
+				parsed.Bounds = parsed.Bounds.AddPoint( position );
 			}
 
 			foreach ( var (a, b, c) in geometry.Triangles )
@@ -126,33 +188,60 @@ internal sealed class ModelLoader( string file, bool exact = false ) : ResourceL
 			}
 
 			var span = System.Runtime.InteropServices.CollectionsMarshal.AsSpan( batch.Vertices )[first..];
-			var tangents = MeshTools.Tangents( span.ToArray().Select( v => v.Position ).ToArray(), span.ToArray().Select( v => v.Normal ).ToArray(),
-				span.ToArray().Select( v => v.Uv ).ToArray(), geometry.Triangles );
+			var vertices = span.ToArray();
+			var tangents = MeshTools.Tangents( vertices.Select( v => v.Position ).ToArray(), vertices.Select( v => v.Normal ).ToArray(),
+				vertices.Select( v => v.Uv ).ToArray(), geometry.Triangles );
 			for ( int i = 0; i < tangents.Length; i++ ) span[i].Tangent = tangents[i];
 		}
 
-		if ( batches.Count == 0 ) throw new InvalidDataException( $"{file} has nothing to draw" );
+		if ( parsed.Batches.Count == 0 ) throw new InvalidDataException( $"{file} has nothing to draw" );
+		if ( points.Count > 0 ) parsed.HavokMaterial = nif.HavokMaterial();
+		return parsed;
+	}
 
-		var builder = Model.Builder.WithName( Path );
-		foreach ( var batch in batches.Values )
+	/// <summary>The model: one mesh per material (surfaces that end up with the same material are drawn as one), and collision.</summary>
+	Model Build( Parsed parsed )
+	{
+		var merged = new Dictionary<Material, Batch>();
+		foreach ( var (surface, batch) in parsed.Batches )
 		{
-			var mesh = new Mesh( batch.Material );
+			var material = Host.GetMaterial( surface );
+			if ( !merged.TryGetValue( material, out var into ) )
+			{
+				merged[material] = batch;
+				continue;
+			}
+
+			int offset = into.Vertices.Count;
+			into.Vertices.AddRange( batch.Vertices );
+			foreach ( int index in batch.Indices ) into.Indices.Add( offset + index );
+		}
+
+		var bounds = parsed.Bounds;
+		var builder = Model.Builder.WithName( Path );
+		foreach ( var (material, batch) in merged )
+		{
+			var mesh = new Mesh( material );
 			mesh.CreateVertexBuffer<Vertex>( batch.Vertices.Count, batch.Vertices );
 			mesh.CreateIndexBuffer( batch.Indices.Count, batch.Indices );
 			mesh.Bounds = bounds;
 			builder.AddMesh( mesh );
 		}
+		built = true;
+
+		var points = parsed.Points;
+		var pointIndices = parsed.PointIndices;
 
 		// Purely see-through models (a light shaft, a glow) have nothing to collide with
 		if ( points.Count == 0 ) return builder.Create();
 
 		// Collision is made of what the game's collision is made of, so it sounds and marks right
-		if ( nif.HavokMaterial() is { } havok_ ) builder.WithSurface( GameMount.SurfaceName( havok_ ) );
+		if ( parsed.HavokMaterial is { } havok ) builder.WithSurface( GameMount.SurfaceName( havok ) );
 
 		builder.AddTraceMesh( points, pointIndices );
 		if ( exact )
 		{
-			if ( havok ) builder.AddCollisionMesh( points, pointIndices );
+			if ( parsed.Havok ) builder.AddCollisionMesh( points, pointIndices );
 		}
 		else if ( MathF.Max( bounds.Size.x, MathF.Max( bounds.Size.y, bounds.Size.z ) ) > LargeProp )
 		{
@@ -166,8 +255,6 @@ internal sealed class ModelLoader( string file, bool exact = false ) : ResourceL
 
 		return builder.Create();
 	}
-
-	readonly List<(int Block, Nif.AvObject Object, int Data, int Skin, Nif.Placement Placement)> pendingShapes = new();
 
 	/// <summary>
 	/// Moving objects can only collide as solid convex pieces, but one hull around a big model would fill it in

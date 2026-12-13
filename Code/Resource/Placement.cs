@@ -1,0 +1,181 @@
+using System.Buffers.Binary;
+using Fallout.Formats;
+
+namespace Fallout;
+
+/// <summary>A light a placed object gives off, read from its LIGH record and the placement's radius change.</summary>
+internal readonly record struct PlacedLight( Placed Where, float Radius, Color Colour, bool Spot, float Cone, bool HasModel, uint Flags, Vector3 Offset );
+
+/// <summary>
+/// Puts the game's placed objects into a scene, the same way for an interior cell scene and for the world streamer:
+/// statics, usable doors and lights. Each optionally goes under a parent (a streamed cell's root).
+/// </summary>
+internal static class Placement
+{
+	// LIGH flags
+	const uint LightNegative = 0x4, LightFlicker = 0x8, LightOffByDefault = 0x20, LightFlickerSlow = 0x40, LightPulse = 0x80,
+		LightPulseSlow = 0x100, LightSpot = 0x200;
+
+	/// <summary>
+	/// The game turns placed objects by X·Y·Z, each angle (radians) turning clockwise; the result is used the same way
+	/// as a model's node rotations.
+	/// </summary>
+	public static Rotation Orientation( Vector3 angles )
+	{
+		var (sx, cx) = MathF.SinCos( angles.x );
+		var (sy, cy) = MathF.SinCos( angles.y );
+		var (sz, cz) = MathF.SinCos( angles.z );
+		var x = new Nif.Matrix3( 1, 0, 0, 0, cx, sx, 0, -sx, cx );
+		var y = new Nif.Matrix3( cy, 0, -sy, 0, 1, 0, sy, 0, cy );
+		var z = new Nif.Matrix3( cz, sz, 0, -sz, cz, 0, 0, 0, 1 );
+		var m = x.Multiply( y.Multiply( z ) );
+		return Rotation.LookAt( new Vector3( m.M00, m.M10, m.M20 ), new Vector3( m.M02, m.M12, m.M22 ) );
+	}
+
+	/// <summary>The game's forward is local +Y, so its z angle (clockwise, radians) is an engine yaw of 90° minus it.</summary>
+	public static Rotation Heading( float z ) => Rotation.FromYaw( 90f - z.RadianToDegree() );
+
+	static GameObject Create( string name, GameObject parent )
+	{
+		var go = new GameObject( true, name );
+		if ( parent is not null ) go.Parent = parent;
+		return go;
+	}
+
+	static void Place( GameObject go, Placed item )
+	{
+		go.WorldPosition = GameMount.ToEngine( item.Position );
+		go.WorldRotation = Orientation( item.Angles );
+		go.WorldScale = item.Scale;
+	}
+
+	/// <summary>A model standing where the game put it, with exact static collision.</summary>
+	public static GameObject PlaceStatic( Model model, Placed item, string name, GameObject parent )
+	{
+		var go = Create( name, parent );
+		Place( go, item );
+		go.AddComponent<ModelRenderer>().Model = model;
+
+		var collider = go.AddComponent<ModelCollider>();
+		collider.Model = model;
+		collider.Static = true;
+		return go;
+	}
+
+	/// <summary>
+	/// A door you can use: animated in place if its model carries its own Open animation, and a load door taking
+	/// you to the cell on its other side. Returns its bounds, or null if it couldn't be placed.
+	/// </summary>
+	public static BBox? PlaceDoor( GameMount host, Placed item, GameMount.BaseForm form, GameObject parent )
+	{
+		var animatedPath = item.LoadDoor ? null : host.DoorModelPath( form.Model );
+		var path = animatedPath ?? host.StaticModelPath( form.Model );
+		if ( path is null || Model.Load( path ) is not { IsError: false } model ) return null;
+
+		var go = Create( System.IO.Path.GetFileNameWithoutExtension( form.Model ), parent );
+		Place( go, item );
+
+		var door = go.AddComponent<CellDoor>();
+		door.Label = form.Name ?? "Door";
+		door.OpenSound = form.OpenSound;
+		door.CloseSound = form.CloseSound;
+
+		if ( animatedPath is not null )
+		{
+			var renderer = go.AddComponent<SkinnedModelRenderer>();
+			renderer.Model = model;
+			renderer.UseAnimGraph = false;
+			door.Renderer = renderer;
+		}
+		else
+		{
+			go.AddComponent<ModelRenderer>().Model = model;
+		}
+
+		var collider = go.AddComponent<ModelCollider>();
+		collider.Model = model;
+		collider.Static = true;
+
+		if ( item.Destination is { } to )
+		{
+			door.LoadDoor = true;
+			door.DestinationDoor = to.Door;
+			door.ArrivalPosition = GameMount.ToEngine( to.Position );
+			door.ArrivalYaw = 90f - to.Angles.z.RadianToDegree();
+		}
+
+		return model.Bounds.Transform( go.WorldTransform );
+	}
+
+	/// <summary>
+	/// The light a placed LIGH gives, or null for none: lights that start off, negative (darkening) lights and black
+	/// placeholder lights the game's scripts recolour are left out.
+	/// </summary>
+	public static PlacedLight? ReadLight( GameMount host, Placed item, GameMount.BaseForm form )
+	{
+		if ( form.Type != "LIGH" || form.Light is not { Length: >= 16 } data ) return null;
+
+		uint flags = BinaryPrimitives.ReadUInt32LittleEndian( data.AsSpan( 12 ) );
+		if ( (flags & (LightNegative | LightOffByDefault)) != 0 ) return null;
+
+		float radius = MathF.Max( 1f, BinaryPrimitives.ReadUInt32LittleEndian( data.AsSpan( 4 ) ) + item.RadiusDelta );
+		// FNAM fade is the light's brightness multiplier (1 to 5); alpha is left at 1
+		float fade = form.Fade / 255f;
+		var colour = new Color( data[8] * fade, data[9] * fade, data[10] * fade );
+		float cone = data.Length >= 24 ? BinaryPrimitives.ReadSingleLittleEndian( data.AsSpan( 20 ) ) : 90f;
+		bool hasModel = !string.IsNullOrWhiteSpace( form.Model );
+		if ( data[8] + data[9] + data[10] <= 0 ) return null;
+
+		return new PlacedLight( item, radius, colour, (flags & LightSpot) != 0, cone, hasModel, flags,
+			hasModel ? host.AttachLight( form.Model ) ?? Vector3.Zero : Vector3.Zero );
+	}
+
+	/// <summary>A point or spot light, flickering or pulsing as its record says.</summary>
+	public static GameObject PlaceLight( PlacedLight l, bool shadows, GameObject parent )
+	{
+		var go = Create( l.Spot ? "Spot light" : "Light", parent );
+		go.WorldRotation = Orientation( l.Where.Angles );
+		// A lamp shines from its bulb: the model's AttachLight node, turned and scaled with the lamp
+		go.WorldPosition = GameMount.ToEngine( l.Where.Position ) + go.WorldRotation * GameMount.ToEngine( l.Offset * l.Where.Scale );
+
+		Light light;
+		if ( l.Spot )
+		{
+			var s = go.AddComponent<SpotLight>();
+			s.Radius = l.Radius * GameMount.Scale;
+			s.ConeOuter = Math.Clamp( l.Cone * 0.5f, 1f, 89f );
+			s.ConeInner = s.ConeOuter * 0.7f;
+			light = s;
+		}
+		else
+		{
+			var p = go.AddComponent<PointLight>();
+			p.Radius = l.Radius * GameMount.Scale;
+			light = p;
+		}
+
+		light.LightColor = l.Colour;
+		light.Shadows = shadows;
+
+		// The game's lights don't scatter into the air. Dozens of them doing so turns a lit hall into white haze.
+		light.FogMode = Light.FogInfluence.Disabled;
+
+		// Fires flicker, failing lamps pulse
+		if ( (l.Flags & (LightFlicker | LightFlickerSlow | LightPulse | LightPulseSlow)) != 0 )
+		{
+			var flicker = go.AddComponent<LightFlicker>();
+			flicker.Pulse = (l.Flags & (LightPulse | LightPulseSlow)) != 0;
+			flicker.Slow = (l.Flags & (LightFlickerSlow | LightPulseSlow)) != 0;
+		}
+		return go;
+	}
+
+	/// <summary>A placed sound marker, or the hum of a machine or a light.</summary>
+	public static GameObject PlaceSound( uint sound, Placed item, GameObject parent )
+	{
+		var go = Create( $"Sound {sound:x8}", parent );
+		go.WorldPosition = GameMount.ToEngine( item.Position );
+		go.AddComponent<CellSound>().Sound = sound;
+		return go;
+	}
+}

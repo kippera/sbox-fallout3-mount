@@ -44,6 +44,7 @@ build_mount() {
 		cp "$file" "$out/$file"
 	done)
 	[ -f "$out/Assets/shaders/fallout.shader_c" ] || { echo "Shader build failed" >&2; exit 1; }
+	[ -f "$out/Assets/shaders/fallout_land.shader_c" ] || { echo "Land shader build failed" >&2; exit 1; }
 }
 
 # Compile the template materials (materials/fallout/*.vmat) to .vmat_c. Only a material loaded from a compiled file gets
