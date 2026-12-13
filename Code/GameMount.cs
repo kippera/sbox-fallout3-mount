@@ -1,0 +1,318 @@
+using Fallout.Formats;
+
+namespace Fallout;
+
+/// <summary>
+/// Mounts Fallout 3 from its official archives: every model becomes a spawnable prop and every texture a texture.
+/// Only the game's and DLC's own archives are read, so mods in the Data folder don't leak in.
+/// </summary>
+public sealed class GameMount : BaseGameMount
+{
+	public override string Ident => "fallout3";
+	public override string Title => "Fallout 3";
+
+	/// <summary>Game of the Year edition first, then the original release.</summary>
+	static readonly long[] AppIds = [22370, 22300];
+	long appId = AppIds[0];
+	public override long? SteamAppId => appId;
+
+	/// <summary>Bethesda units to inches: a 128 unit tall character is six feet.</summary>
+	public const float Scale = 0.5625f;
+
+	/// <summary>The archives in load order; a later one replaces files of an earlier one.</summary>
+	static readonly string[] Archives =
+	[
+		"Fallout - Meshes.bsa", "Fallout - Textures.bsa", "Fallout - Misc.bsa",
+		"Anchorage - Main.bsa", "ThePitt - Main.bsa", "BrokenSteel - Main.bsa", "PointLookout - Main.bsa", "Zeta - Main.bsa",
+	];
+
+	/// <summary>Model folders that only hold distant low detail versions, markers or effects nobody would spawn.</summary>
+	static readonly string[] HiddenModelFolders = ["meshes\\lod\\", "meshes\\landscape\\lod\\", "meshes\\marker", "meshes\\sky\\"];
+
+	BaseFileSystem fileSystem;
+	readonly List<Bsa> archives = new();
+	readonly Dictionary<string, Bsa> files = new( StringComparer.OrdinalIgnoreCase );
+	readonly Dictionary<string, Material> materials = new();
+	readonly List<EsmFile> masters = new();
+
+	/// <summary>A record something can be placed from: its type, its model, and for lights the light settings.</summary>
+	internal readonly record struct BaseForm( string Type, string Model, byte[] Light );
+
+	readonly Dictionary<uint, BaseForm> bases = new();
+	readonly Dictionary<uint, CellEntry> cells = new();
+
+	protected override void Initialize( InitializeContext context )
+	{
+		foreach ( var id in AppIds )
+		{
+			if ( !context.IsAppInstalled( id ) ) continue;
+			var fs = context.GetFileSystem( id );
+			if ( fs is null || !fs.FileExists( $"Data/{Archives[0]}" ) ) continue;
+
+			appId = id;
+			fileSystem = fs;
+			IsInstalled = true;
+			return;
+		}
+	}
+
+	protected override void Shutdown()
+	{
+		lock ( materials ) materials.Clear();
+		files.Clear();
+		bases.Clear();
+		cells.Clear();
+		foreach ( var master in masters ) master.Dispose();
+		masters.Clear();
+		foreach ( var archive in archives ) archive.Dispose();
+		archives.Clear();
+	}
+
+	protected override Task Mount( MountContext context )
+	{
+		Shutdown();
+
+		foreach ( var name in Archives )
+		{
+			var path = $"Data/{name}";
+			if ( !fileSystem.FileExists( path ) ) continue;
+
+			try
+			{
+				var archive = new Bsa( fileSystem.OpenRead( path ), name );
+				archives.Add( archive );
+				foreach ( var file in archive.Files.Keys ) files[file] = archive;
+			}
+			catch ( Exception e )
+			{
+				Log.Warning( e, $"Couldn't open {name}" );
+			}
+		}
+
+		foreach ( var file in files.Keys )
+		{
+			if ( file.EndsWith( ".nif", StringComparison.OrdinalIgnoreCase ) && file.StartsWith( "meshes\\", StringComparison.OrdinalIgnoreCase ) )
+			{
+				bool hidden = HiddenModelFolders.Any( folder => file.StartsWith( folder, StringComparison.OrdinalIgnoreCase ) )
+					|| file.EndsWith( "_far.nif", StringComparison.OrdinalIgnoreCase );
+				context.Add( ResourceType.Model, MountPath( file ), new ModelLoader( file ) { Flags = hidden ? ResourceFlags.DeveloperOnly : default } );
+			}
+			else if ( file.EndsWith( ".dds", StringComparison.OrdinalIgnoreCase ) && file.StartsWith( "textures\\", StringComparison.OrdinalIgnoreCase ) )
+			{
+				context.Add( ResourceType.Texture, MountPath( file ), new DdsLoader( file ) { Flags = ResourceFlags.DeveloperOnly } );
+			}
+		}
+
+		AddCreatures( context );
+		AddCells( context );
+
+		IsMounted = files.Count > 0;
+		return Task.CompletedTask;
+	}
+
+	/// <summary>The master files in load order, for the records models and levels are described by.</summary>
+	static readonly string[] Masters = ["Fallout3.esm", "Anchorage.esm", "ThePitt.esm", "BrokenSteel.esm", "PointLookout.esm", "Zeta.esm"];
+
+	/// <summary>
+	/// Every kind of creature as a ragdoll: the creature records name a skeleton and the body parts that go on it.
+	/// Many records share a body (every radroach is the same radroach), so each distinct one is added once.
+	/// </summary>
+	void AddCreatures( MountContext context )
+	{
+		var seen = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
+		var names = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
+
+		foreach ( var master in Masters )
+		{
+			var path = $"Data/{master}";
+			if ( !fileSystem.FileExists( path ) ) continue;
+
+			List<EsmRecord> records;
+			try
+			{
+				using var stream = fileSystem.OpenRead( path );
+				records = Esm.Read( stream, new HashSet<string> { "CREA" } );
+			}
+			catch ( Exception e )
+			{
+				Log.Warning( e, $"Couldn't read creatures from {master}" );
+				continue;
+			}
+
+			foreach ( var record in records )
+			{
+				var model = record.String( "MODL" );
+				var parts = record.Strings( "NIFZ" );
+				if ( string.IsNullOrWhiteSpace( model ) || parts.Count == 0 ) continue;
+
+				var skeleton = $"meshes\\{model.TrimStart( '\\' )}";
+				if ( !files.ContainsKey( skeleton ) ) continue;
+
+				// Some skeletons are modelled at another size and shrunk or grown by the record
+				float size = record.Field( "BNAM" ) is { Length: >= 4 } scale ? BitConverter.ToSingle( scale, 0 ) : 1f;
+				if ( !float.IsFinite( size ) || size <= 0.01f ) size = 1f;
+
+				var key = $"{skeleton}|{string.Join( "|", parts.Order( StringComparer.OrdinalIgnoreCase ) )}|{size:0.00}";
+				if ( !seen.Add( key ) ) continue;
+
+				// Name it after the creature, falling back to its editor id when the name is taken
+				var title = record.String( "FULL" ) is { Length: > 0 } full ? full : record.String( "EDID" ) ?? $"{record.FormId:x8}";
+				var name = Slug( title );
+				if ( !names.Add( name ) ) { name = Slug( record.String( "EDID" ) ?? $"{record.FormId:x8}" ); names.Add( name ); }
+
+				context.Add( ResourceType.Model, $"creatures/{name}", new CreatureLoader( skeleton, parts.ToArray(), size ) );
+			}
+		}
+	}
+
+	/// <summary>Record types that place something with a model, plus lights.</summary>
+	static readonly HashSet<string> PlaceableTypes =
+	[
+		"STAT", "MSTT", "FURN", "CONT", "DOOR", "ACTI", "TACT", "TERM", "LIGH", "MISC", "WEAP", "ARMO", "AMMO",
+		"BOOK", "KEYM", "ALCH", "NOTE", "IDLM", "ADDN", "TREE", "GRAS", "PWAT", "BPTD", "SCOL", "MSTT", "CHIP", "IMOD",
+	];
+
+	/// <summary>
+	/// Every interior cell as a scene. The master files stay open: a cell's objects are only read when its scene is.
+	/// </summary>
+	void AddCells( MountContext context )
+	{
+		foreach ( var name in Masters )
+		{
+			var path = $"Data/{name}";
+			if ( !fileSystem.FileExists( path ) ) continue;
+
+			try
+			{
+				var master = new EsmFile( fileSystem.OpenRead( path ), name, Masters );
+				masters.Add( master );
+
+				foreach ( var record in master.ReadTopGroups( PlaceableTypes ) )
+					bases[record.FormId] = new BaseForm( record.Type, record.String( "MODL" ), record.Type == "LIGH" ? record.Field( "DATA" ) : null );
+
+				foreach ( var cell in master.IndexInteriors() )
+					cells[cell.FormId] = cell;
+			}
+			catch ( Exception e )
+			{
+				Log.Warning( e, $"Couldn't read cells from {name}" );
+			}
+		}
+
+		var used = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
+		foreach ( var cell in cells.Values )
+		{
+			if ( cell.ChildrenSize <= 0 ) continue;
+			var slug = Slug( cell.EditorId ?? $"{cell.FormId:x8}" );
+			if ( slug.Length == 0 || !used.Add( slug ) ) slug = $"{slug}_{cell.FormId:x8}";
+			context.Add( ResourceType.Scene, $"cells/{slug}", new CellScene( cell ) );
+		}
+	}
+
+	internal BaseForm? Base( uint formId ) => bases.TryGetValue( formId, out var form ) ? form : null;
+
+	/// <summary>The mounted model for a base record's model path, built for standing still with exact collision.</summary>
+	internal string StaticModelPath( string model )
+	{
+		if ( string.IsNullOrWhiteSpace( model ) ) return null;
+		var file = $"meshes\\{model.Replace( '/', '\\' ).TrimStart( '\\' )}";
+		return files.ContainsKey( file ) ? $"mount://{Ident}/{MountPath( file )}.vmdl/static.vmdl" : null;
+	}
+
+	static string Slug( string text ) =>
+		new string( text.ToLowerInvariant().Select( c => char.IsLetterOrDigit( c ) ? c : '_' ).ToArray() ).Trim( '_' );
+
+	/// <summary>"meshes\clutter\x.nif" to "meshes/clutter/x", lower case, without the extension.</summary>
+	static string MountPath( string file ) => System.IO.Path.ChangeExtension( file.Replace( '\\', '/' ).ToLowerInvariant(), null );
+
+	internal bool Exists( string file ) => files.ContainsKey( file );
+
+	internal byte[] Read( string file ) =>
+		files.TryGetValue( file, out var archive ) ? archive.Read( file ) : throw new FileNotFoundException( file );
+
+	/// <summary>A texture path as a model names it, made into the mounted texture's path. Null if there's no such texture.</summary>
+	internal string TexturePath( string texture )
+	{
+		if ( string.IsNullOrWhiteSpace( texture ) ) return null;
+		var file = texture.Replace( '/', '\\' ).TrimStart( '\\' );
+		if ( file.StartsWith( "data\\", StringComparison.OrdinalIgnoreCase ) ) file = file[5..];
+		if ( !file.StartsWith( "textures\\", StringComparison.OrdinalIgnoreCase ) ) file = $"textures\\{file}";
+		return files.ContainsKey( file ) ? $"mount://{Ident}/{MountPath( file )}.vtex" : null;
+	}
+
+	/// <summary>
+	/// One material per distinct look, shared by every model that uses it. Every texture slot is always filled,
+	/// with a neutral stand-in when the game has none, since the engine would otherwise show a placeholder pattern.
+	/// </summary>
+	internal Material GetMaterial( Nif.Surface surface )
+	{
+		int blend = BlendMode( surface );
+		float cutoff = surface.AlphaTest ? Math.Max( surface.AlphaThreshold, 0.02f ) : blend == 0 && surface.AlphaBlend ? 0.5f : 0f;
+		var key = $"{surface.Diffuse}|{surface.Normal}|{surface.Glow}|{surface.EnvironmentMask}|{cutoff:0.00}|{surface.Specular}|" +
+			$"{surface.SpecularColor}|{surface.Glossiness:0.#}|{surface.Emissive}|{surface.Environment:0.##}|{surface.VertexColors}|{blend}";
+
+		lock ( materials )
+		{
+			if ( materials.TryGetValue( key, out var cached ) ) return cached;
+		}
+
+		var material = Material.Create( $"fallout3/material{key.GetHashCode():x8}", "shaders/fallout.shader" );
+		material.Set( "Color", LoadTexture( surface.Diffuse ) ?? Flat( "white", new Color32( 255, 255, 255, 255 ) ) );
+
+		// A missing normal map means a flat surface with no shine (its alpha is the specular mask)
+		material.Set( "Normal", LoadTexture( surface.Normal ) ?? Flat( "normal", new Color32( 128, 128, 255, 0 ) ) );
+
+		// A glow map is tinted by the emissive colour; with no glow map the emissive colour lights the whole surface
+		material.Set( "Glow", LoadTexture( surface.Glow ) ?? Flat( "white", new Color32( 255, 255, 255, 255 ) ) );
+		material.Set( "EnvMask", LoadTexture( surface.EnvironmentMask ) ?? Flat( "white", new Color32( 255, 255, 255, 255 ) ) );
+
+		material.SetFeature( "F_BLEND", blend );
+		material.Set( "g_flAlphaCutoff", cutoff );
+		material.Set( "g_flSpecular", surface.Specular ? 1f : 0f );
+		material.Set( "g_vSpecularColor", surface.SpecularColor );
+		material.Set( "g_flGlossiness", surface.Glossiness );
+		material.Set( "g_vEmissive", surface.Emissive );
+		material.Set( "g_flEnvironment", surface.Environment );
+		material.Set( "g_flVertexColors", surface.VertexColors ? 1f : 0f );
+		material.Set( "g_flNormalGreen", NormalGreen );
+
+		lock ( materials ) materials[key] = material;
+		return material;
+	}
+
+	/// <summary>
+	/// 0 solid, 1 alpha blended, 2 additive, 3 multiply. Alpha tested surfaces stay solid (foliage, fences, hair
+	/// sort better that way) unless they add or multiply.
+	/// </summary>
+	static int BlendMode( Nif.Surface surface )
+	{
+		const int One = 0, Zero = 1, SourceColour = 2, DestinationColour = 4;
+		if ( !surface.AlphaBlend ) return 0;
+		int source = surface.BlendSource, destination = surface.BlendDestination;
+		if ( (source == DestinationColour && destination == Zero) || (source == Zero && destination == SourceColour) ) return 3;
+		if ( destination == One ) return 2;
+		return surface.AlphaTest ? 0 : 1;
+	}
+
+	/// <summary>Which way the normal maps' green channel points relative to the engine's. Flip if bumps look inverted.</summary>
+	const float NormalGreen = 1f;
+
+	Texture LoadTexture( string texture ) =>
+		TexturePath( texture ) is { } path && Texture.Load( path ) is { IsError: false } loaded ? loaded : null;
+
+	readonly Dictionary<string, Texture> flats = new();
+
+	/// <summary>A one-pixel texture of a single colour.</summary>
+	Texture Flat( string name, Color32 colour )
+	{
+		lock ( flats )
+		{
+			if ( flats.TryGetValue( name, out var texture ) ) return texture;
+			texture = Texture.Create( 1, 1 ).WithName( $"fallout3_{name}" ).WithData( new[] { colour } ).Finish();
+			flats[name] = texture;
+			return texture;
+		}
+	}
+
+	internal static Vector3 ToEngine( Vector3 v ) => v * Scale;
+}

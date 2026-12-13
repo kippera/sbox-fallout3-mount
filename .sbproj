@@ -1,0 +1,20 @@
+{
+  "Title": "Fallout 3",
+  "Type": "mount",
+  "Org": "local",
+  "Ident": "fallout3",
+  "Schema": 1,
+  "IncludeSourceFiles": false,
+  "Resources": null,
+  "PublishUsedAssetsOnly": false,
+  "PackageReferences": [],
+  "EditorReferences": null,
+  "Mounts": [
+    "fallout3"
+  ],
+  "IsStandaloneOnly": false,
+  "Metadata": {
+    "ParentPackage": "facepunch.sandbox",
+    "StartupScene": "scenes/sandbox.scene"
+  }
+}

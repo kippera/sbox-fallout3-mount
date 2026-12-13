@@ -1,0 +1,12 @@
+.vs/
+.vscode/
+obj/
+bin/
+*.csproj
+*.sln
+*.slnx
+*.user
+.sbox/
+*_c
+Mounts/*/thumbs/
+build/
