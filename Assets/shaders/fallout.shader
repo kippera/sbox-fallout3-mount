@@ -13,8 +13,16 @@
 #define FALLOUT_BLEND 0
 #endif
 
+// See-through variants are translucent the engine's way, which also sets the material's translucent flag, and stay
+// out of the depth pass: drawn there they hide whatever is behind them from the world's own draw.
+#if ( FALLOUT_BLEND != 0 )
+#define S_TRANSLUCENT 1
+#define S_ALPHA_TEST 0
+Mode( Forward );
+#else
 Mode( Forward );
 Mode( Depth, S_MODE_DEPTH );
+#endif
 
 #ifndef S_ALPHA_TEST
 #define S_ALPHA_TEST 1
@@ -54,25 +62,20 @@ struct PixelInput
 //   0 solid (with an optional cutout), 1 alpha blended (glass), 2 added on (light beams, glows),
 //   3 multiplied in (shadow and grime cards: dark detail on white)
 #if ( FALLOUT_BLEND == 1 )
-	BoolAttribute( translucent, true );
 	RenderState( BlendEnable, true );
 	RenderState( SrcBlend, SRC_ALPHA );
 	RenderState( DstBlend, INV_SRC_ALPHA );
 	RenderState( DepthWriteEnable, false );
 #elif ( FALLOUT_BLEND == 2 )
-	BoolAttribute( translucent, true );
 	RenderState( BlendEnable, true );
 	RenderState( SrcBlend, ONE );
 	RenderState( DstBlend, ONE );
 	RenderState( DepthWriteEnable, false );
 #elif ( FALLOUT_BLEND == 3 )
-	BoolAttribute( translucent, true );
 	RenderState( BlendEnable, true );
 	RenderState( SrcBlend, DEST_COLOR );
 	RenderState( DstBlend, ZERO );
 	RenderState( DepthWriteEnable, false );
-#else
-	BoolAttribute( alphatest, true );
 #endif
 
 SamplerState g_sSurface < Filter( Anisotropic ); AddressU( WRAP ); AddressV( WRAP ); >;

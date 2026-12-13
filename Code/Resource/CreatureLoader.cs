@@ -225,8 +225,40 @@ internal sealed class CreatureLoader( string skeleton, string[] parts, float siz
 	{
 		var frame = new Transform[bones.Count];
 		var rest = bones.Select( b => LocalTransform( b.Local ) ).ToArray();
+		var files = Host.FilesUnder( folder, ".kf" ).OrderBy( f => f, StringComparer.OrdinalIgnoreCase ).ToList();
 
-		foreach ( var file in Host.FilesUnder( folder, ".kf" ).OrderBy( f => f, StringComparer.OrdinalIgnoreCase ) )
+		// Many animations (weapon aims and attacks, recoils) only move some bones: the game plays them over what the
+		// creature is already doing. Baked on their own, the bones they leave out take the idle's first pose, not the
+		// skeleton's rest pose, which on some robots has the body turned on its side.
+		var idleFile = files.FirstOrDefault( f => f.EndsWith( "\\mtidle.kf", StringComparison.OrdinalIgnoreCase ) );
+		if ( idleFile is not null )
+		{
+			try
+			{
+				if ( NifAnimation.Read( new Nif( Host.Read( idleFile ) ) ) is { } idle )
+				{
+					for ( int b = 0; b < bones.Count; b++ )
+					{
+						if ( !idle.Tracks.TryGetValue( bones[b].Name, out var track ) ) continue;
+						var (position, rotation) = track.Sample( idle.Start );
+						if ( position is { } p )
+						{
+							// The root keeps its place across the ground, as every animation's does
+							if ( string.Equals( bones[b].Name, idle.AccumRoot, StringComparison.OrdinalIgnoreCase ) )
+								p = new Vector3( bones[b].Local.Translation.x, bones[b].Local.Translation.y, p.z );
+							rest[b] = rest[b].WithPosition( ToEngine( p ) );
+						}
+						if ( rotation is { } q ) rest[b] = rest[b].WithRotation( new Rotation( q.X, q.Y, q.Z, q.W ) );
+					}
+				}
+			}
+			catch ( Exception e )
+			{
+				Log.Warning( e, $"Couldn't read idle {idleFile}" );
+			}
+		}
+
+		foreach ( var file in files )
 		{
 			Sequence sequence;
 			try

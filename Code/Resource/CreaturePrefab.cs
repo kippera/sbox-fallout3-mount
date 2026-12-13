@@ -107,6 +107,9 @@ internal sealed class CreaturePrefab( string modelPath, string skeleton, float s
 			renderer.Model = model;
 			renderer.UseAnimGraph = false;
 
+			// Ease from one motion into the next, as the game blends them, rather than snapping
+			renderer.Sequence.Blending = true;
+
 			var creature = go.AddComponent<CreatureNpc>();
 			creature.DisplayName = title;
 			creature.Faction = Factions.Monster;

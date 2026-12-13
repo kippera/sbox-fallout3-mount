@@ -326,6 +326,8 @@ public sealed class GameMount : BaseGameMount
 	/// One material per distinct look, shared by every model that uses it. Every texture slot is always filled,
 	/// with a neutral stand-in when the game has none, since the engine would otherwise show a placeholder pattern.
 	/// </summary>
+	bool loggedTranslucency;
+
 	internal Material GetMaterial( Nif.Surface surface )
 	{
 		int blend = BlendMode( surface );
@@ -340,6 +342,19 @@ public sealed class GameMount : BaseGameMount
 
 		var shader = blend switch { 1 => "shaders/fallout_blend.shader", 2 => "shaders/fallout_add.shader", 3 => "shaders/fallout_multiply.shader", _ => "shaders/fallout.shader" };
 		var material = Material.Create( $"fallout3/material{key.GetHashCode():x8}", shader );
+
+		// The renderer sorts by the material's own translucent flag. A material made in code may not take it from the
+		// shader, and a see-through material taken for solid goes into the depth prepass, hiding the world behind it.
+		if ( blend != 0 )
+		{
+			bool before = material.Flags.IsTranslucent;
+			material.Set( "translucent", 1 );
+			if ( !loggedTranslucency )
+			{
+				loggedTranslucency = true;
+				Log.Info( $"Fallout 3 mount: see-through material translucent flag {before} -> {material.Flags.IsTranslucent}" );
+			}
+		}
 		material.Set( "Color", LoadTexture( surface.Diffuse ) ?? Flat( "white", new Color32( 255, 255, 255, 255 ) ) );
 
 		// A missing normal map means a flat surface with no shine (its alpha is the specular mask)
