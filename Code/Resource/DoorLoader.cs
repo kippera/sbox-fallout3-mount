@@ -9,7 +9,9 @@ namespace Fallout;
 /// </summary>
 /// <param name="openPose">Build only the door's collision, as it stands at the end of its Open animation: the door
 /// swaps to it while open, so the doorway is clear and the open leaf can still be used to close it.</param>
-internal sealed class DoorLoader( string file, bool openPose = false ) : ResourceLoader<GameMount>
+/// <param name="ambient">Any animated model placed in the world (circling vultures, turning fans, a vertibird): its
+/// animations loop, the node controllers it carries become a clip named "loop", and only the game's collision stays.</param>
+internal sealed class DoorLoader( string file, bool openPose = false, bool ambient = false ) : ResourceLoader<GameMount>
 {
 	struct Vertex
 	{
@@ -35,6 +37,7 @@ internal sealed class DoorLoader( string file, bool openPose = false ) : Resourc
 		var locals = new List<Nif.Placement>();
 		var byName = new Dictionary<string, int>( StringComparer.OrdinalIgnoreCase );
 		var shapes = new List<(Nif.AvObject Object, int Data, int Bone, Nif.Placement Local)>();
+		var controllers = new List<(string Node, int Controller)>();
 
 		void Visit( int block, int parent, Nif.Placement placement, int depth )
 		{
@@ -58,6 +61,7 @@ internal sealed class DoorLoader( string file, bool openPose = false ) : Resourc
 			binds.Add( bind );
 			locals.Add( o.Local );
 			byName[name] = index;
+			if ( o.Controller >= 0 ) controllers.Add( (name, o.Controller) );
 			foreach ( int child in o.Children ) Visit( child, index, bind, depth + 1 );
 		}
 		Visit( 0, -1, Nif.Placement.Identity, 0 );
@@ -74,6 +78,7 @@ internal sealed class DoorLoader( string file, bool openPose = false ) : Resourc
 
 		var bindModel = binds.Select( BoneTransform ).ToArray();
 		var sequences = NifAnimation.ReadAll( nif ).Where( q => !string.IsNullOrEmpty( q.Name ) && q.Tracks.Count > 0 ).ToList();
+		if ( ambient && NifAnimation.NodeLoop( nif, controllers ) is { } loop ) sequences.Add( loop );
 
 		// Each node's place under its parent at a moment of an animation (its rest place where the animation leaves it)
 		var rest = locals.Select( LocalTransform ).ToArray();
@@ -172,7 +177,9 @@ internal sealed class DoorLoader( string file, bool openPose = false ) : Resourc
 
 		// Collision where the door stands shut (the end of its Close animation), not its saved pose
 		var (shut, shutIndices) = PosedPoints( read, binds, parents, bindModel, sequences, Locals, "close" );
-		if ( shut.Count > 0 )
+		// Ambient models only block where the game gives them collision (birds and smoke don't)
+		bool collides = !ambient || nif.Blocks.Any( b => b.Type is "bhkCollisionObject" or "bhkSPCollisionObject" or "bhkBlendCollisionObject" );
+		if ( shut.Count > 0 && collides )
 		{
 			if ( nif.HavokMaterial() is { } havok ) builder.WithSurface( GameMount.SurfaceName( havok ) );
 			builder.AddCollisionMesh( shut, shutIndices );
@@ -186,7 +193,7 @@ internal sealed class DoorLoader( string file, bool openPose = false ) : Resourc
 		{
 			float length = MathF.Max( sequence.Stop - sequence.Start, 0f );
 			int frames = Math.Max( 2, (int)MathF.Round( length * FrameRate ) + 1 );
-			var clip = builder.AddAnimation( sequence.Name.ToLowerInvariant(), FrameRate ).WithLooping( false );
+			var clip = builder.AddAnimation( sequence.Name.ToLowerInvariant(), FrameRate ).WithLooping( ambient && sequence.Cycle == 0 );
 			for ( int f = 0; f < frames; f++ )
 			{
 				var nodes = Locals( sequence, sequence.Start + length * f / (frames - 1) );

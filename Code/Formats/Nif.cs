@@ -116,6 +116,9 @@ sealed class Nif
 		/// <summary>The object's extra data blocks (string notes like "Prn", the bone a part hangs from).</summary>
 		public int[] Extra = [];
 
+		/// <summary>The first controller animating this object (a NiTransformController turning a node), or -1.</summary>
+		public int Controller = -1;
+
 		/// <summary>The Havok collision object attached to this node, or -1.</summary>
 		public int Collision = -1;
 
@@ -130,7 +133,7 @@ sealed class Nif
 		if ( extras < 0 || extras > 4096 ) throw new InvalidDataException( "Implausible extra data count" );
 		o.Extra = new int[extras];
 		for ( int i = 0; i < extras; i++ ) o.Extra[i] = r.Int();
-		r.Int(); // controller
+		o.Controller = r.Int();
 		o.Flags = WideFlags ? r.UInt() : (uint)r.UShort();
 
 		var t = new Vector3( r.Float(), r.Float(), r.Float() );

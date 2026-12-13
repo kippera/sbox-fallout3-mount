@@ -838,7 +838,7 @@ public sealed partial class GameMount : BaseGameMount
 	}
 
 	/// <summary>How a placed model behaves: standing still, one body that falls and rolls, or a jointed ragdoll.</summary>
-	internal enum PropKind { Static, Dynamic, Ragdoll }
+	internal enum PropKind { Static, Dynamic, Ragdoll, Animated }
 
 	readonly Dictionary<string, PropKind> propKinds = new( StringComparer.OrdinalIgnoreCase );
 
@@ -858,17 +858,19 @@ public sealed partial class GameMount : BaseGameMount
 			if ( !propKinds.TryGetValue( file, out kind ) )
 			{
 				int bodies = 0;
-				bool jointed = false;
+				bool jointed = false, animated = false;
 				try
 				{
 					var nif = new Nif( Read( file ) );
 					bodies = nif.DynamicBodies();
 					jointed = nif.Blocks.Any( b => b.Type.EndsWith( "Constraint", StringComparison.Ordinal ) );
+					// Its own animation: a controller manager's sequences, or controllers turning its nodes
+					animated = nif.Blocks.Any( b => b.Type is "NiControllerManager" or "NiTransformController" or "NiMultiTargetTransformController" );
 				}
 				catch ( Exception ) { }
 
 				// A ragdoll is bodies held together by joints (a skeleton); several loose bodies (a minigun's parts) fall as one
-				kind = bodies == 0 ? PropKind.Static : bodies > 1 && jointed ? PropKind.Ragdoll : PropKind.Dynamic;
+				kind = bodies == 0 ? (animated ? PropKind.Animated : PropKind.Static) : bodies > 1 && jointed ? PropKind.Ragdoll : PropKind.Dynamic;
 				propKinds[file] = kind;
 			}
 		}
@@ -878,6 +880,7 @@ public sealed partial class GameMount : BaseGameMount
 		{
 			PropKind.Dynamic => (plain, kind),
 			PropKind.Ragdoll => ($"{plain}/ragdoll.vmdl", kind),
+			PropKind.Animated => ($"{plain}/animated.vmdl", kind),
 			_ => (staticPath, kind),
 		};
 	}

@@ -320,6 +320,42 @@ static class NifAnimation
 		return keys;
 	}
 
+	/// <summary>
+	/// The animation a model's nodes carry on their own controllers (no controller manager): every NiTransformController
+	/// in each node's chain (NiTimeController: next 0, flags 4, frequency 6, phase 10, start 14, stop 18, target 22;
+	/// then its interpolator at 26) as one looping sequence named "loop". Null if none move anything.
+	/// </summary>
+	public static Sequence NodeLoop( Nif nif, IEnumerable<(string Node, int Controller)> nodes )
+	{
+		var sequence = new Sequence { Name = "loop", Cycle = 0, Start = float.MaxValue, Stop = float.MinValue };
+		foreach ( var (node, first) in nodes )
+		{
+			int controller = first;
+			for ( int guard = 0; controller >= 0 && guard < 16; guard++ )
+			{
+				var type = nif.TypeOf( controller );
+				if ( type is null ) break;
+				var r = nif.Open( controller );
+				int next = r.Int();
+				if ( type is "NiTransformController" or "NiKeyframeController" )
+				{
+					r.UShort(); r.Float(); r.Float();
+					float start = r.Float(), stop = r.Float();
+					r.Int(); // target
+					if ( node is not null && ReadTrack( nif, r.Int() ) is { } track )
+					{
+						sequence.Tracks[node] = track;
+						sequence.Start = MathF.Min( sequence.Start, start );
+						sequence.Stop = MathF.Max( sequence.Stop, stop );
+					}
+				}
+				controller = next;
+			}
+		}
+		if ( sequence.Tracks.Count == 0 || !(sequence.Stop > sequence.Start) ) return null;
+		return sequence;
+	}
+
 	static Track ReadTrack( Nif nif, int block )
 	{
 		switch ( nif.TypeOf( block ) )

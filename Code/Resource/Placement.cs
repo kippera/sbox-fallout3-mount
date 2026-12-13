@@ -59,6 +59,21 @@ internal static class Placement
 		var go = Create( name, parent );
 		Place( go, item );
 
+		if ( kind == GameMount.PropKind.Animated )
+		{
+			var animated = go.AddComponent<SkinnedModelRenderer>();
+			animated.Model = model;
+			animated.UseAnimGraph = false;
+			go.AddComponent<AmbientLoop>().Renderer = animated;
+			if ( model.Physics is { Parts.Count: > 0 } )
+			{
+				var shape = go.AddComponent<ModelCollider>();
+				shape.Model = model;
+				shape.Static = true;
+			}
+			return go;
+		}
+
 		if ( kind == GameMount.PropKind.Ragdoll && model.Physics is { Parts.Count: > 0 } )
 		{
 			var renderer = go.AddComponent<SkinnedModelRenderer>();

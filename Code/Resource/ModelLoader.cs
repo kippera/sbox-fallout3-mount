@@ -51,6 +51,8 @@ internal sealed class ModelLoader( string file, bool exact = false ) : ResourceL
 		// "door.vmdl": the same door with its nodes as bones and its own Open/Close animations
 		if ( name.Equals( "door.vmdl", StringComparison.OrdinalIgnoreCase ) ) return new DoorLoader( file ) { Flags = ResourceFlags.DeveloperOnly };
 		if ( name.Equals( "door_open.vmdl", StringComparison.OrdinalIgnoreCase ) ) return new DoorLoader( file, true ) { Flags = ResourceFlags.DeveloperOnly };
+		// "animated.vmdl": a model that animates itself where it stands (birds circling, a fan turning), looping
+		if ( name.Equals( "animated.vmdl", StringComparison.OrdinalIgnoreCase ) ) return new DoorLoader( file, ambient: true ) { Flags = ResourceFlags.DeveloperOnly };
 		// "ragdoll.vmdl": a lying skeleton or corpse, its limbs as bones with jointed physics, like a creature's ragdoll
 		if ( name.Equals( "ragdoll.vmdl", StringComparison.OrdinalIgnoreCase ) )
 			return new CreatureLoader( file, [file[(file.LastIndexOf( '\\' ) + 1)..]] ) { Flags = ResourceFlags.DeveloperOnly };
