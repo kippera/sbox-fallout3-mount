@@ -105,6 +105,7 @@ internal sealed class ModelLoader( string file, bool exact = false ) : ResourceL
 		var nif = new Nif( Host.Read( file ) );
 		var parsed = new Parsed();
 		bool lod = file.StartsWith( LodFolder, StringComparison.OrdinalIgnoreCase );
+		bool cutOutLod = lod && (file.Contains( "\\blocks\\", StringComparison.OrdinalIgnoreCase ) || file.Contains( "\\trees\\", StringComparison.OrdinalIgnoreCase ));
 
 		// The game only blocks movement where a model has Havok collision. Paper, litter, hanging lights, fungus and
 		// decals have none, so in a level they stay out of the player's way (bullets still hit them, by the trace mesh).
@@ -157,6 +158,9 @@ internal sealed class ModelLoader( string file, bool exact = false ) : ResourceL
 				place = bind;
 
 			var surface = nif.ReadSurface( o.Properties );
+			// Distant buildings and trees share atlases whose windows and edges are cut out; the game's distant shader
+			// tests their alpha without the file saying so. Distant terrain is left solid.
+			if ( cutOutLod ) surface = surface with { AlphaTest = true, AlphaThreshold = 0.5f };
 			if ( !batches.TryGetValue( surface, out var batch ) )
 			{
 				batches[surface] = batch = new Batch();
