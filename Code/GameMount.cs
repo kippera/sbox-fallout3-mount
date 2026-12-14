@@ -362,6 +362,8 @@ public sealed partial class GameMount : BaseGameMount
 			AmmoId = Ref( "NAM0" ),
 			ReloadVariant = (char)('a' + Math.Clamp( (int)dnam[15], 0, 10 )),
 			SightFov = dnam.Length >= 32 ? BitConverter.ToSingle( dnam, 28 ) : 55f,
+			HasScope = dnam.Length > 12 && (dnam[12] & 0x4) != 0,
+			ScopeTexture = dnam.Length > 12 && (dnam[12] & 0x4) != 0 ? ScopeOverlay( weapon.String( "MOD3" ) ) : null,
 			FireSound2D = Ref( "XNAM" ),
 			DryFireSound = Ref( "TNAM" ),
 			IdleSound = Ref( "UNAM" ),

@@ -129,4 +129,33 @@ public sealed partial class GameMount
 {
 	/// <summary>The game's crosshair, textures\interface\hud\glow_crosshair.dds: a "&gt;" and a "&lt;" side by side.</summary>
 	internal Texture CrosshairTexture() => LoadTexture( "interface\\hud\\glow_crosshair.dds" );
+
+	/// <summary>A texture by the name a model gives it.</summary>
+	internal Texture TextureNamed( string texture ) => string.IsNullOrEmpty( texture ) ? null : LoadTexture( texture );
+
+	/// <summary>
+	/// The texture of a scope model's lens mask (its "MaskRing" shape, else its first textured one): the game's scope
+	/// overlay is that model in front of the eye; here its texture is drawn flat (FalloutGun).
+	/// </summary>
+	string ScopeOverlay( string model )
+	{
+		if ( string.IsNullOrEmpty( model ) ) return null;
+		var file = $"meshes\\{model.Replace( '/', '\\' ).TrimStart( '\\' )}";
+		if ( !files.ContainsKey( file ) ) return null;
+		try
+		{
+			var nif = new Nif( Read( file ) );
+			string first = null;
+			for ( int block = 0; block < nif.Blocks.Length; block++ )
+			{
+				if ( !Nif.IsShape( nif.TypeOf( block ) ) ) continue;
+				var o = nif.ReadObject( block, out _, out _ );
+				if ( nif.ReadSurface( o.Properties ).Diffuse is not { } diffuse ) continue;
+				if ( o.Name?.StartsWith( "MaskRing", StringComparison.OrdinalIgnoreCase ) ?? false ) return diffuse;
+				first ??= diffuse;
+			}
+			return first;
+		}
+		catch ( Exception ) { return null; }
+	}
 }

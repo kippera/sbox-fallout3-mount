@@ -82,6 +82,12 @@ public sealed class PlayerWeapon
 
 	public float SightFov { get; set; } = 55f;
 
+	/// <summary>Aiming looks through a scope (DNAM flag 0x4): the gun hides and its overlay shows.</summary>
+	public bool HasScope { get; set; }
+
+	/// <summary>The scope overlay's texture, from the scope model the record names (MOD3): its lens mask and shading.</summary>
+	public string ScopeTexture { get; set; }
+
 	/// <summary>
 	/// The sharper textures the first-person model swaps in, by shape: "shape|diffuse|normal" (the first-person
 	/// static's MODS list). The model on the ground keeps its small ones.

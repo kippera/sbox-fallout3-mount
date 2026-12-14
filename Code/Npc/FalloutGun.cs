@@ -110,6 +110,9 @@ public sealed class FalloutGun : BaseCombatWeapon
 		WorldModel = go;
 	}
 
+	/// <summary>Looking through the scope: aiming a scoped gun, zoomed in.</summary>
+	public bool Scoped => Aiming && Player is { HasScope: true } && zoom > 0.9f;
+
 	FireLoopPlayer fireLoop;
 
 	/// <summary>
@@ -124,6 +127,9 @@ public sealed class FalloutGun : BaseCombatWeapon
 		if ( Dropped.IsValid() && Dropped.Enabled == IsHeld ) Dropped.Enabled = !IsHeld;
 		if ( IsProxy ) return;
 		Aiming = IsHeld && Input.Down( "attack2" ) && !IsReloading;
+
+		// Through a scope the gun isn't seen, only the scope's view
+		if ( ViewModel.IsValid() && ViewModel.Enabled == Scoped ) ViewModel.Enabled = !Scoped;
 
 		if ( FireLoop is { } loop )
 		{
@@ -154,6 +160,53 @@ public sealed class FalloutGun : BaseCombatWeapon
 	}
 
 	public override void SecondaryAttack() { }
+
+	/// <summary>Through a scope: the scope's overlay instead of the crosshair.</summary>
+	public override void DrawHud( Painter painter, Vector2 center )
+	{
+		if ( Scoped ) DrawScope( painter, center );
+		else base.DrawHud( painter, center );
+	}
+
+	/// <summary>
+	/// The game's scope view: the round lens, shaded at its edge and black around it, with its
+	/// crosshair. The scope model's texture holds half the lens mask and half the edge shading side by side; drawn
+	/// once as it is and once mirrored, it makes the whole round lens.
+	/// </summary>
+	void DrawScope( Painter painter, Vector2 center )
+	{
+		float size = Screen.Height;
+		float radius = size * 0.5f;
+
+		painter.BlendMode = BlendMode.Normal;
+
+		// The lens mask and its edge shading, as the game's texture has them
+		if ( GameMount.Current?.TextureNamed( Player?.ScopeTexture ) is { } texture )
+		{
+			float wide = size * texture.Width / MathF.Max( texture.Height, 1 );
+			var rect = new Rect( new Vector2( center.x - wide * 0.5f, center.y - radius ), new Vector2( wide, size ) );
+			painter.Texture( texture, rect, Color.White, Sandbox.Rendering.FilterMode.Bilinear );
+			using ( painter.Scope() )
+			{
+				painter.Translate( center.x, 0f );
+				painter.Scale( -1f, 1f );
+				painter.Translate( -center.x, 0f );
+				painter.Texture( texture, rect, Color.White, Sandbox.Rendering.FilterMode.Bilinear );
+			}
+		}
+
+		// The crosshair: two fine black lines across the lens
+		painter.Fill = default;
+		painter.Stroke = Stroke.Solid( Color.Black.WithAlpha( 0.85f ), MathF.Max( 1f, size / 700f ) );
+		painter.Line( center - new Vector2( radius, 0f ), center + new Vector2( radius, 0f ) );
+		painter.Line( center - new Vector2( 0f, radius ), center + new Vector2( 0f, radius ) );
+
+		// Black to the screen's edges either side
+		painter.Stroke = default;
+		painter.Fill = Color.Black;
+		painter.Rect( new Rect( 0f, 0f, MathF.Max( center.x - radius + 1f, 0f ), Screen.Height ), default );
+		painter.Rect( new Rect( center.x + radius - 1f, 0f, Screen.Width, Screen.Height ), default );
+	}
 
 	/// <summary>The game's HUD colour (its default green).</summary>
 	static readonly Color HudColour = new Color32( 26, 255, 128, 255 );

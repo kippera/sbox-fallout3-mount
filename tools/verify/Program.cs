@@ -481,6 +481,7 @@ static class Program
 					}
 					Console.WriteLine( $"  WEAP {S( rec, "EDID" )} anim {(dn is { Length: > 41 } ? BitConverter.ToUInt32( dn, 0 ) : 0)} attackAnim {(dn is { Length: > 41 } ? dn[41] : 0)} flags {(dn is { Length: > 12 } ? dn[12] : 0):x} flags2 {(dn is { Length: >= 60 } ? BitConverter.ToUInt32( dn, 56 ) : 0):x} rate {(dn is { Length: >= 92 } ? BitConverter.ToSingle( dn, 88 ) : 0)} DNAMlen {dn?.Length}" );
 					foreach ( var f in new[] { "SNAM", "XNAM", "NAM7", "TNAM", "UNAM", "NAM6", "NAM9", "NAM8", "WMS1", "WMS2" } ) Console.WriteLine( $"     {f}: {Snd( f )}" );
+					Console.WriteLine( "     fields: " + string.Join( " ", ((List<(string, byte[])>)Get( rec, "Fields" )).Select( x => x.Item1 + (x.Item1.StartsWith( "MOD" ) || x.Item1 == "MODL" || x.Item1 == "EFSH" ? "=" + System.Text.Encoding.ASCII.GetString( x.Item2 ).TrimEnd( '\0' ) : "") ) ) );
 				}
 				if ( type == "PROJ" && (S( rec, "EDID" ) ?? "").Contains( Environment.GetEnvironmentVariable( "PROJ_NAME" ) ?? "\u0001", StringComparison.OrdinalIgnoreCase ) )
 				{
