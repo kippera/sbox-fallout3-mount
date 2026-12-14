@@ -60,6 +60,9 @@ public sealed class PlayerWeapon
 	public string FirstPersonModel { get; set; }
 	public string Ammo { get; set; }
 
+	/// <summary>The AMMO record it fires: guns firing the same ammo share one reserve, topped up by ammo boxes.</summary>
+	public uint AmmoId { get; set; }
+
 	/// <summary>The reload variant, a letter: the animation is "&lt;type&gt;reload&lt;letter&gt;" ("2hrreloadb").</summary>
 	public char ReloadVariant { get; set; } = 'a';
 

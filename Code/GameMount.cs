@@ -348,6 +348,7 @@ public sealed partial class GameMount : BaseGameMount
 			WorldModel = weapon.String( "MODL" ),
 			FirstPersonModel = firstPerson ?? weapon.String( "MODL" ),
 			Ammo = ammo,
+			AmmoId = Ref( "NAM0" ),
 			ReloadVariant = (char)('a' + Math.Clamp( (int)dnam[15], 0, 10 )),
 			SightFov = dnam.Length >= 32 ? BitConverter.ToSingle( dnam, 28 ) : 55f,
 			FireSound2D = Ref( "XNAM" ),
@@ -418,6 +419,7 @@ public sealed partial class GameMount : BaseGameMount
 			var prefab = new WeaponPrefab( stats, prefix, rig, world, clips );
 			prefab.Tags.Add( "weapon" );
 			context.Add( ResourceType.PrefabFile, $"entities/weapons/{slug}.prefab", prefab );
+			weaponPrefabs[record.FormId] = $"mount://{Ident}/entities/weapons/{slug}.prefab";
 			added++;
 		}
 		Log.Info( $"Fallout 3 mount: {added} weapons" );
@@ -468,6 +470,8 @@ public sealed partial class GameMount : BaseGameMount
 	/// <summary>Creatures and what they need: weapons, projectiles, explosions, impacts, lights, sounds.</summary>
 	static readonly HashSet<string> CreatureTypes = ["CREA"];
 	static readonly HashSet<string> FormTypes = ["CREA", "WEAP", "PROJ", "LIGH", "EXPL", "SOUN", "IPDS", "IPCT", "ASPC", "STAT", "TXST", "ADDN",
+		// Items the player can use where they lie
+		"ALCH", "AMMO",
 		// Landscape textures, and the climate, weather and water the worlds name
 		"LTEX", "TXST", "CLMT", "WTHR", "WATR"];
 

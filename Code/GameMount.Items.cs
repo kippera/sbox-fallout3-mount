@@ -1,0 +1,85 @@
+using System.Buffers.Binary;
+using Fallout.Formats;
+
+namespace Fallout;
+
+/// <summary>What eating, drinking or using an aid item (ALCH) does here: the health its effects give, and its sounds.</summary>
+public sealed record AidItem( string Title, bool Food, float Heal, float HealPerSecond, float HealFor, uint ConsumeSound, uint PickupSound );
+
+/// <summary>A box of ammunition lying in the world (AMMO): which reserve it tops up and by how much.</summary>
+public sealed record AmmoItem( string Title, int Amount, uint PickupSound );
+
+public sealed partial class GameMount
+{
+	/// <summary>The actor value the game's effects name for health.</summary>
+	const int HealthValue = 16;
+
+	readonly Dictionary<uint, string> weaponPrefabs = new();
+	readonly Dictionary<uint, BaseAmmoResource> ammoTypes = new();
+
+	/// <summary>The spawnable weapon made from a WEAP record, if the mount made one.</summary>
+	internal string WeaponPrefab( uint weapon ) => weaponPrefabs.TryGetValue( weapon, out var path ) ? path : null;
+
+	/// <summary>
+	/// The reserve every gun firing this AMMO record shares, one per record, made when first asked for. Carry limits are
+	/// the game's own business (weight); here a generous cap.
+	/// </summary>
+	internal BaseAmmoResource AmmoType( uint ammo )
+	{
+		if ( ammo == 0 ) return null;
+		lock ( ammoTypes )
+		{
+			if ( ammoTypes.TryGetValue( ammo, out var type ) ) return type;
+			if ( Form( ammo ) is not { } form ) return null;
+			type = new BaseAmmoResource { Title = form.Record.String( "FULL" ) ?? form.Record.String( "EDID" ) ?? "Ammo", MaxReserve = 999 };
+			ammoTypes[ammo] = type;
+			return type;
+		}
+	}
+
+	uint Ref( EsmFile file, EsmRecord record, string field, int offset = 0 ) =>
+		record.Field( field ) is { } bytes && bytes.Length >= offset + 4 && BinaryPrimitives.ReadUInt32LittleEndian( bytes.AsSpan( offset ) ) is var local && local != 0
+			? file.Global( local ) : 0;
+
+	/// <summary>
+	/// An aid item's health: its effects on health (actor value 16), an instant amount when the effect has no duration,
+	/// else so much a second for its duration. Effects held back by conditions (a perk's better stimpak) are left out
+	/// unless they are all there is. Radiation, stats and action points have nothing to act on here.
+	/// </summary>
+	internal AidItem Aid( uint id )
+	{
+		if ( Form( id ) is not { Record.Type: "ALCH" } form ) return null;
+		var (file, record) = form;
+
+		var effects = new List<(uint Magnitude, uint Duration, int Value, bool Conditional)>();
+		for ( int i = 0; i < record.Fields.Count; i++ )
+		{
+			if ( record.Fields[i].Type != "EFIT" || record.Fields[i].Data is not { Length: >= 20 } efit ) continue;
+			bool conditional = i + 1 < record.Fields.Count && record.Fields[i + 1].Type == "CTDA";
+			effects.Add( (BinaryPrimitives.ReadUInt32LittleEndian( efit ), BinaryPrimitives.ReadUInt32LittleEndian( efit.AsSpan( 8 ) ),
+				BinaryPrimitives.ReadInt32LittleEndian( efit.AsSpan( 16 ) ), conditional) );
+		}
+		var health = effects.Where( e => e.Value == HealthValue ).ToList();
+		var used = health.Where( e => !e.Conditional ).ToList();
+		if ( used.Count == 0 && health.Count > 0 ) used.Add( health[0] );
+
+		float heal = used.Where( e => e.Duration == 0 ).Sum( e => (float)e.Magnitude );
+		var timed = used.Where( e => e.Duration > 0 ).ToList();
+		float perSecond = timed.Sum( e => (float)e.Magnitude );
+		float lasting = timed.Count > 0 ? timed.Max( e => (float)e.Duration ) : 0f;
+
+		var enit = record.Field( "ENIT" );
+		bool food = enit is { Length: > 4 } && (enit[4] & 0x2) != 0;
+		uint consume = enit is { Length: >= 20 } && BinaryPrimitives.ReadUInt32LittleEndian( enit.AsSpan( 16 ) ) is var c && c != 0 ? file.Global( c ) : 0;
+		return new AidItem( record.String( "FULL" ) ?? record.String( "EDID" ) ?? "Aid", food, heal, perSecond, lasting, consume, Ref( file, record, "YNAM" ) );
+	}
+
+	/// <summary>An ammo box: DATA holds speed, flags, value, then how many rounds a box holds.</summary>
+	internal AmmoItem Ammo( uint id )
+	{
+		if ( Form( id ) is not { Record.Type: "AMMO" } form ) return null;
+		var data = form.Record.Field( "DATA" );
+		int rounds = data is { Length: >= 13 } ? data[12] : 10;
+		return new AmmoItem( form.Record.String( "FULL" ) ?? form.Record.String( "EDID" ) ?? "Ammo", Math.Clamp( rounds, 1, 100 ), Ref( form.File, form.Record, "YNAM" ) );
+	}
+}

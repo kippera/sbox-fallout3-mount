@@ -387,8 +387,9 @@ public sealed class WorldStreamer : Component
 		{
 			// A door's model is loaded by now, so placing it (which loads it again by path) costs nothing more
 			if ( pending.Door ) Placement.PlaceDoor( host, pending.Item, pending.Form, slot.Root );
-			else Placement.PlaceStatic( model, pending.Item, System.IO.Path.GetFileNameWithoutExtension( pending.Form.Model ), slot.Root,
-				pending.Form.Type == "TREE" ? GameMount.PropKind.Static : host.PlacedModel( pending.Form.Model )?.Kind ?? GameMount.PropKind.Static );
+			else Placement.AttachItem( Placement.PlaceStatic( model, pending.Item, System.IO.Path.GetFileNameWithoutExtension( pending.Form.Model ), slot.Root,
+				pending.Form.Type == "TREE" ? GameMount.PropKind.Static : host.PlacedModel( pending.Form.Model )?.Kind ?? GameMount.PropKind.Static ),
+				pending.Form, pending.Item.Base );
 		}
 		catch ( Exception e )
 		{

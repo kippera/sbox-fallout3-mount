@@ -31,6 +31,13 @@ public sealed class FalloutGun : BaseCombatWeapon
 	/// <summary>Holding the sights up.</summary>
 	public bool Aiming { get; private set; }
 
+	protected override void OnAwake()
+	{
+		base.OnAwake();
+		// A finite reserve of the gun's own ammo, shared with every gun firing it and topped up by ammo boxes
+		if ( Player is { AmmoId: > 0 } player && PrimaryAmmoType is null ) PrimaryAmmoType = GameMount.Current?.AmmoType( player.AmmoId );
+	}
+
 	protected override void CreateViewModel()
 	{
 		if ( ViewModel.IsValid() || IsProxy || Holder is not PlayerController ) return;

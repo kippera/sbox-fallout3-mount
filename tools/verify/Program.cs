@@ -389,6 +389,52 @@ static class Program
 		uint DestinationOf( object refFile, object record ) =>
 			field.Invoke( record, new object[] { "XTEL" } ) is byte[] xtel && xtel.Length >= 4 ? (uint)global.Invoke( refFile, new object[] { BitConverter.ToUInt32( xtel, 0 ) } ) : 0;
 
+		// ITEMS=1: aid items and their effects, ammo records
+		if ( Environment.GetEnvironmentVariable( "ITEMS" ) is { Length: > 0 } )
+		{
+			var wantedTypes = new HashSet<string> { "ALCH", "MGEF", "AMMO" };
+			var all = new List<object>();
+			foreach ( var master in masters )
+			{
+				var path = Path.Combine( game, "Data", master );
+				if ( !File.Exists( path ) ) continue;
+				var file = Activator.CreateInstance( esmType, BF, null, new object[] { File.OpenRead( path ), master, masters }, null );
+				foreach ( var record in (IList)esmType.GetMethod( "ReadTopGroups" ).Invoke( file, new object[] { wantedTypes } ) ) all.Add( (file, record) );
+			}
+			string S( object rec, string f ) => (string)recordType.GetMethod( "String" ).Invoke( rec, new object[] { f } );
+			byte[] F( object rec, string f ) => (byte[])field.Invoke( rec, new object[] { f } );
+			var effects = new Dictionary<uint, object>();
+			foreach ( (object file, object rec) in all.Cast<(object, object)>() )
+				if ( (string)Get( rec, "Type" ) == "MGEF" ) effects[(uint)Get( rec, "FormId" )] = rec;
+			int shown = 0;
+			var byEffect = new Dictionary<string, int>();
+			foreach ( (object file, object rec) in all.Cast<(object, object)>() )
+			{
+				var type = (string)Get( rec, "Type" );
+				if ( type == "AMMO" ) { if ( shown++ % 10 == 0 ) Console.WriteLine( $"  AMMO {S( rec, "EDID" )} '{S( rec, "FULL" )}' DATA {BitConverter.ToString( F( rec, "DATA" ) ?? new byte[0] )} model {S( rec, "MODL" )}" ); continue; }
+				if ( type != "ALCH" ) continue;
+				var fields = (List<(string, byte[])>)Get( rec, "Fields" );
+				var parts = new List<string>();
+				uint effect = 0;
+				foreach ( var (ft, fd) in fields )
+				{
+					if ( ft == "EFID" ) effect = (uint)global.Invoke( file, new object[] { BitConverter.ToUInt32( fd, 0 ) } );
+					if ( ft == "EFIT" && fd.Length >= 20 )
+					{
+						var name = effects.TryGetValue( effect, out var m ) ? S( m, "EDID" ) : $"{effect:x8}";
+						byEffect[name] = byEffect.GetValueOrDefault( name ) + 1;
+						var mgefData = m is null ? null : F( m, "DATA" );
+						parts.Add( $"{name} mag {BitConverter.ToUInt32( fd, 0 )} dur {BitConverter.ToUInt32( fd, 8 )} av {BitConverter.ToInt32( fd, 16 )} (mgef av {(mgefData is { Length: > 40 } ? BitConverter.ToInt32( mgefData, 32 ) : -9)})" );
+					}
+				}
+				var enit = F( rec, "ENIT" );
+				if ( S( rec, "EDID" ) is "Stimpak" or "PotatoCrisps" or "NukaCola" or "Jet" ) Console.WriteLine( $"  FIELDS {S( rec, "EDID" )}: {string.Join( " ", fields.Select( x => x.Item1 + (x.Item1 is "EFIT" or "CTDA" or "ENIT" or "YNAM" or "ZNAM" ? "[" + BitConverter.ToString( x.Item2 ) + "]" : "") ) )}" );
+				if ( shown++ % 7 == 0 ) Console.WriteLine( $"  ALCH {S( rec, "EDID" )} '{S( rec, "FULL" )}' ENIT {BitConverter.ToString( enit ?? new byte[0] )}: {string.Join( "; ", parts )}" );
+			}
+			foreach ( var (n, c) in byEffect.OrderByDescending( x => x.Value ).Take( 25 ) ) Console.WriteLine( $"  effect {c} x {n}" );
+			return;
+		}
+
 		// Base records and every interior load door, as the mount's door index sees them
 		var bases = new Dictionary<uint, string>();
 		var interiorCells = new List<object>();

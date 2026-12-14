@@ -49,6 +49,25 @@ internal static class Placement
 		go.WorldScale = item.Scale;
 	}
 
+	/// <summary>Makes a placed weapon, ammo box or aid item usable where it lies (<see cref="FalloutItem"/>).</summary>
+	public static void AttachItem( GameObject go, GameMount.BaseForm form, uint record )
+	{
+		var kind = form.Type switch
+		{
+			"WEAP" => FalloutItem.ItemKind.Weapon,
+			"AMMO" => FalloutItem.ItemKind.Ammo,
+			"ALCH" => FalloutItem.ItemKind.Aid,
+			_ => (FalloutItem.ItemKind?)null,
+		};
+		if ( kind is null || !go.IsValid() || GameMount.Current is not { } mount ) return;
+		if ( kind == FalloutItem.ItemKind.Weapon && mount.WeaponPrefab( record ) is null ) return;
+
+		var item = go.AddComponent<FalloutItem>();
+		item.Kind = kind.Value;
+		item.Record = record;
+		item.Title = form.Name;
+	}
+
 	/// <summary>
 	/// A model where the game put it. Static things stand still with exact collision; clutter the game simulates
 	/// gets a body and falls and settles; a lying skeleton or corpse drops as a ragdoll; an effect plays its own
