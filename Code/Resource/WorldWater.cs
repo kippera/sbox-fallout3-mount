@@ -105,6 +105,12 @@ internal static class WorldWater
 	}
 
 	/// <summary>The water shader's colours are linear; the game's are sRGB.</summary>
+	/// <summary>A water's surface colour (WATR DNAM shallow colour) as it's written, for tinting distant water.</summary>
+	internal static Color? SurfaceColour( uint id ) =>
+		id != 0 && GameMount.Current?.Form( id ) is { Record.Type: "WATR" } watr && watr.Record.Field( "DNAM" ) is { Length: >= 43 } dnam
+			? new Color( dnam[40] / 255f, dnam[41] / 255f, dnam[42] / 255f )
+			: null;
+
 	static Vector3 Linear( byte r, byte g, byte b ) => new( ToLinear( r / 255f ), ToLinear( g / 255f ), ToLinear( b / 255f ) );
 
 	static float ToLinear( float c ) => c <= 0.04045f ? c / 12.92f : MathF.Pow( (c + 0.055f) / 1.055f, 2.4f );

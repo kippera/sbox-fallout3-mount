@@ -55,8 +55,9 @@ public sealed class WorldLod : Component
 			.Distinct().ToList();
 		if ( blocks.Count == 0 ) return;
 
-		var material = WorldWater.MaterialFor( world.Water );
 		float size = WaterBlockCells * 4096f;
+		var sheet = FlatSheet();
+		var colour = WorldWater.SurfaceColour( world.Water ) ?? new Color( 0.25f, 0.32f, 0.28f );
 		var root = new GameObject( GameObject, true, "Distant water" );
 		root.NetworkMode = NetworkMode.Never;
 		root.Flags |= GameObjectFlags.NotSaved;
@@ -64,19 +65,46 @@ public sealed class WorldLod : Component
 		{
 			var go = new GameObject( root, false, $"Water {bx},{by}" );
 			waterTiles.Add( (bx, by, go) );
-			// A hair under a loaded cell's own water: floating things touch both and the engine floats them on either,
-			// so the two must be all but one surface (6 units apart they shook, 48 apart a second surface showed
-			// underwater); the hair keeps the two from flickering through each other
-			go.WorldPosition = GameMount.ToEngine( new Vector3( (bx + 0.5f) * size, (by + 0.5f) * size, height - 1f ) );
+			// Just a glossy sheet in the water's colour, a little under a loaded cell's own water: the distant water is
+			// only ever seen, so it floats nothing (two water bodies together shook floating things between them), costs
+			// a draw rather than a water surface, and from below (swimming) it isn't there
+			go.WorldPosition = GameMount.ToEngine( new Vector3( (bx + 0.5f) * size, (by + 0.5f) * size, height - 4f ) );
 			go.WorldRotation = Rotation.Identity;
-			var water = go.AddComponent<WaterBody>();
-			water.Size = new Vector2( size, size ) * GameMount.Scale;
-			water.Depth = 32f * GameMount.Scale;
-			water.Waves = false;
-			water.Reflections = WaterBody.ReflectionType.ScreenSpace;
-			if ( material is not null ) water.Material = material;
+			go.WorldScale = new Vector3( size * GameMount.Scale, size * GameMount.Scale, 1f );
+			var renderer = go.AddComponent<ModelRenderer>();
+			renderer.Model = sheet;
+			renderer.Tint = colour;
+			renderer.RenderType = ModelRenderer.ShadowRenderType.Off;
 			go.Enabled = true;
 		}
+	}
+
+	struct SheetVertex
+	{
+		[VertexLayout.Position] public Vector3 Position;
+		[VertexLayout.Normal] public Vector3 Normal;
+		[VertexLayout.Tangent] public Vector4 Tangent;
+		[VertexLayout.TexCoord] public Vector2 Uv;
+		[VertexLayout.Color] public Color32 Color;
+	}
+
+	static Model sheetModel;
+
+	/// <summary>A one-unit square facing up, glossy like a still surface (the shader's environment term), drawn one side only.</summary>
+	static Model FlatSheet()
+	{
+		if ( sheetModel is { IsError: false } ) return sheetModel;
+		var material = GameMount.Current?.GetMaterial( new Nif.Surface { Environment = 1f } );
+		var vertices = new SheetVertex[4];
+		var corners = new[] { new Vector2( -0.5f, -0.5f ), new Vector2( 0.5f, -0.5f ), new Vector2( 0.5f, 0.5f ), new Vector2( -0.5f, 0.5f ) };
+		for ( int i = 0; i < 4; i++ )
+			vertices[i] = new SheetVertex { Position = new Vector3( corners[i].x, corners[i].y, 0f ), Normal = Vector3.Up, Tangent = new Vector4( 1, 0, 0, 1 ),
+				Uv = corners[i] + 0.5f, Color = new Color32( 255, 255, 255, 255 ) };
+		var mesh = new Mesh( material );
+		mesh.CreateVertexBuffer<SheetVertex>( 4, vertices );
+		mesh.CreateIndexBuffer( 6, new List<int> { 0, 1, 2, 0, 2, 3 } );
+		mesh.Bounds = new BBox( new Vector3( -0.5f, -0.5f, -0.01f ), new Vector3( 0.5f, 0.5f, 0.01f ) );
+		return sheetModel = Model.Builder.WithName( "fallout3/distant_water" ).AddMesh( mesh ).Create();
 	}
 
 	async Task Load( GameMount host, string edid )
