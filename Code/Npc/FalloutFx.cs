@@ -128,6 +128,47 @@ internal static class FalloutFx
 		bool selfFading = model is not null && GameMount.Current?.Effect( model ) is { SelfFading: true };
 		Model( model, tr.HitPosition + tr.Normal, Facing( facing ), life, selfFading ? 0f : life * 0.5f );
 		GameMount.Current?.Play( sound, tr.HitPosition );
+
+		var decals = effects.ImpactDecals ?? [];
+		Decal( slot < decals.Length ? decals[slot] : null, tr );
+	}
+
+	static readonly Dictionary<string, DecalDefinition> decalDefinitions = new();
+
+	/// <summary>
+	/// The mark a hit leaves (a bullet hole, a scorch): the impact's decal texture at a size within its range, turned
+	/// at random, stuck to what was hit so it moves with it, and faded out in time as the engine's transient decals are.
+	/// </summary>
+	static void Decal( string spec, SceneTraceResult tr )
+	{
+		if ( string.IsNullOrEmpty( spec ) || Application.IsDedicatedServer || GameMount.Current is not { } mount ) return;
+		var parts = spec.Split( '|' );
+		if ( parts.Length < 6 ) return;
+		float P( int i ) => float.TryParse( parts[i], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var v ) ? v : 8f;
+
+		if ( !decalDefinitions.TryGetValue( parts[0] + "|" + parts[1], out var definition ) )
+		{
+			definition = mount.TextureNamed( parts[0] ) is { } colour
+				? new DecalDefinition { ColorTexture = colour, NormalTexture = mount.TextureNamed( parts[1] ),
+					Width = (P( 2 ) + P( 3 )) * 0.5f * GameMount.Scale, Height = (P( 4 ) + P( 5 )) * 0.5f * GameMount.Scale }
+				: null;
+			decalDefinitions[parts[0] + "|" + parts[1]] = definition;
+		}
+		if ( definition is null ) return;
+
+		var go = new GameObject( true, "Fallout decal" );
+		go.Flags |= GameObjectFlags.NotNetworked | GameObjectFlags.NotSaved;
+		go.WorldPosition = tr.HitPosition + tr.Normal;
+		go.WorldRotation = Rotation.LookAt( -tr.Normal );
+		if ( tr.GameObject.IsValid() ) go.SetParent( tr.GameObject, true );
+
+		var decal = go.Components.Create<Sandbox.Decal>();
+		decal.Decals = [definition];
+		// Its size within the game's range, as a scale on the definition's middle size
+		float middle = MathF.Max( (P( 2 ) + P( 3 )) * 0.5f, 0.01f );
+		decal.Scale = Game.Random.Float( P( 2 ), MathF.Max( P( 2 ), P( 3 ) ) ) / middle;
+		decal.Rotation = Game.Random.Float( 0f, 360f );
+		decal.Transient = true;
 	}
 
 	/// <summary>An explosion: its model, both its sounds, and a bright flash the size of the blast.</summary>

@@ -195,6 +195,11 @@ public sealed class CreatureNpc : BaseCombatNpc
 
 		if ( !Renderer.IsValid() || Renderer.UseAnimGraph ) return;
 
+		// Moving and not mid-attack, it faces the way it goes (the engine's layers keep it turned to its target)
+		var moving = Animation.IsValid() ? Animation.MoveVelocity.WithZ( 0 ) : Vector3.Zero;
+		if ( attacking <= 0 && moving.Length > 30f )
+			WorldRotation = Rotation.Slerp( WorldRotation, Rotation.LookAt( moving.Normal, Vector3.Up ), MathF.Min( Time.Delta * 8f, 1f ) );
+
 		UpdateSounds();
 
 		var speed = Animation.IsValid() ? Animation.MoveVelocity.WithZ( 0 ).Length : 0f;

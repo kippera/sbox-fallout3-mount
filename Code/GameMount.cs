@@ -299,6 +299,7 @@ public sealed partial class GameMount : BaseGameMount
 			effects.ImpactSounds = new uint[slots];
 			effects.ImpactTimes = new float[slots];
 			effects.ImpactOrientations = new int[slots];
+			effects.ImpactDecals = new string[slots];
 			for ( int i = 0; i < slots; i++ )
 			{
 				if ( Form( setForm.File, BitConverter.ToUInt32( set, i * 4 ) ) is not { Record.Type: "IPCT" } impactForm ) continue;
@@ -310,6 +311,17 @@ public sealed partial class GameMount : BaseGameMount
 				if ( impact.Field( "DATA" ) is { Length: >= 4 } timing && BitConverter.ToSingle( timing, 0 ) is var time && float.IsFinite( time ) && time > 0f )
 					effects.ImpactTimes[i] = Math.Clamp( time, 0.03f, 5f );
 				if ( impact.Field( "DATA" ) is { Length: >= 8 } placing ) effects.ImpactOrientations[i] = (int)Math.Min( BitConverter.ToUInt32( placing, 4 ), 2u );
+				// The mark it leaves: its decal's texture set (DNAM) at the size its decal data gives (DODT: min and max
+				// width, min and max height)
+				if ( impact.Field( "DODT" ) is { Length: >= 16 } decal && Form( impactFile, impact.Field( "DNAM" ) is { Length: >= 4 } dn ? BitConverter.ToUInt32( dn, 0 ) : 0 ) is { Record.Type: "TXST" } decalSet )
+				{
+					string diffuse = decalSet.Record.String( "TX00" ), normal = decalSet.Record.String( "TX01" );
+					float D( int at ) => BitConverter.ToSingle( decal, at ) is var v && float.IsFinite( v ) && v > 0 ? v : 8f;
+					if ( diffuse is not null )
+						effects.ImpactDecals[i] = string.Join( "|", diffuse, normal ?? "", D( 0 ).ToString( System.Globalization.CultureInfo.InvariantCulture ),
+							D( 4 ).ToString( System.Globalization.CultureInfo.InvariantCulture ), D( 8 ).ToString( System.Globalization.CultureInfo.InvariantCulture ),
+							D( 12 ).ToString( System.Globalization.CultureInfo.InvariantCulture ) );
+				}
 			}
 		}
 

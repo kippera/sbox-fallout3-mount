@@ -63,6 +63,12 @@ public sealed class WeaponEffects
 	/// <summary>Which way each slot's impact faces: 0 out of the surface, 1 back along the shot, 2 along the shot bounced off the surface.</summary>
 	public int[] ImpactOrientations { get; set; } = [];
 
+	/// <summary>
+	/// Each surface's impact decal, as "diffuse|normal|min width|max width|min height|max height" (game units): the
+	/// impact's texture set (DNAM) sized by its decal data (DODT). Empty where it leaves none (a claw, a bite).
+	/// </summary>
+	public string[] ImpactDecals { get; set; } = [];
+
 	/// <summary>Whether the projectile shows a muzzle flash at all (its flag, and a flash time above zero).</summary>
 	public bool HasMuzzleFlash { get; set; }
 }
