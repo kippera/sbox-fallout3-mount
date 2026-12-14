@@ -13,6 +13,9 @@ public sealed class CellDoor : Component, Component.IPressable
 	/// <summary>Leads to another cell rather than opening.</summary>
 	[Property] public bool LoadDoor { get; set; }
 
+	/// <summary>The placement it came from: its open or shut state carries across scenes.</summary>
+	[Property] public uint PlacedId { get; set; }
+
 	/// <summary>Marked inaccessible by the game (sealed vault rooms, dead elevators): never opens, only says so.</summary>
 	[Property] public bool Inaccessible { get; set; }
 
@@ -75,6 +78,17 @@ public sealed class CellDoor : Component, Component.IPressable
 			Renderer.Sequence.Time = 0;
 			Renderer.Sequence.PlaybackRate = 0;
 		}
+
+		// Left open last time: stands open at the end of its opening, its collision with it
+		if ( !LoadDoor && PlacedId != 0 && TravelState.DoorsOpen.TryGetValue( PlacedId, out var wasOpen ) && wasOpen && names.Contains( "open" ) )
+		{
+			open = true;
+			Renderer.Sequence.Name = "open";
+			Renderer.Sequence.PlaybackRate = 1;
+			Renderer.Sequence.Time = MathF.Max( Renderer.Sequence.Duration, 0f );
+			if ( !string.IsNullOrEmpty( OpenCollision ) && GetComponent<ModelCollider>() is { } collider && Model.Load( OpenCollision ) is { IsError: false } shape )
+				collider.Model = shape;
+		}
 	}
 	TimeSince sinceUsed = 10f;
 
@@ -119,6 +133,7 @@ public sealed class CellDoor : Component, Component.IPressable
 	void Swing( bool opening )
 	{
 		open = opening;
+		if ( PlacedId != 0 ) TravelState.DoorsOpen[PlacedId] = opening;
 		GameMount.Current?.Play( opening ? OpenSound : CloseSound, GameObject );
 
 		if ( Renderer.IsValid() )
@@ -142,6 +157,7 @@ public sealed class CellDoor : Component, Component.IPressable
 
 		GameMount.Current.Play( OpenSound, GameObject );
 		CellArrival.Pending = (scene, ArrivalPosition, ArrivalYaw);
+		TravelState.Capture( Scene );
 		// Changed on the door's next update, not inside the press: the player's own update is still running then, and
 		// finishing it in a scene being torn down threw in its eye placement
 		travelTo = scene;
@@ -213,6 +229,10 @@ public sealed class CellArrival : Component
 
 	protected override void OnUpdate()
 	{
+		// Whoever came through a door is made as they were, and the clock runs on indoors
+		TravelState.Restore( Scene );
+		if ( !Scene.GetAllComponents<WorldEnvironment>().Any() ) TravelState.Tick( Time.Delta );
+
 		if ( arrival is not { } at ) return;
 
 		// A player already in the world when the scene came up is moved there too, for the first moments

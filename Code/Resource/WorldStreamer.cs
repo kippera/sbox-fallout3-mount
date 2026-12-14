@@ -495,7 +495,7 @@ public sealed class WorldStreamer : Component
 			if ( pending.Door ) Placement.PlaceDoor( host, pending.Item, pending.Form, slot.Root );
 			else Placement.AttachItem( Placement.PlaceStatic( model, pending.Item, System.IO.Path.GetFileNameWithoutExtension( pending.Form.Model ), slot.Root,
 				pending.Form.Type == "TREE" ? GameMount.PropKind.Static : host.PlacedModel( pending.Form.Model )?.Kind ?? GameMount.PropKind.Static ),
-				pending.Form, pending.Item.Base );
+				pending.Form, pending.Item.Base, pending.Item.Id );
 		}
 		catch ( Exception e )
 		{

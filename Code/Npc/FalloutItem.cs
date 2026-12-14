@@ -17,6 +17,9 @@ public sealed class FalloutItem : Component, Component.IPressable
 
 	[Property] public string Title { get; set; }
 
+	/// <summary>The placement it came from (0 if spawned): once taken, it stays gone across scenes.</summary>
+	[Property] public uint PlacedId { get; set; }
+
 	bool used;
 
 	IPressable.Tooltip? IPressable.GetTooltip( IPressable.Event e )
@@ -61,12 +64,17 @@ public sealed class FalloutItem : Component, Component.IPressable
 		}
 
 		used = true;
+		if ( PlacedId != 0 ) TravelState.Taken.Add( PlacedId );
 		if ( sound != 0 ) mount.Play( sound, WorldPosition );
 		GameObject.Destroy();
 		return true;
 	}
 
-	protected override void OnStart() => GameMount.Current?.WarmAmmo();
+	protected override void OnStart()
+	{
+		GameMount.Current?.WarmAmmo();
+		if ( PlacedId != 0 && TravelState.Taken.Contains( PlacedId ) ) GameObject.Destroy();
+	}
 
 	/// <summary>
 	/// Gives reserve ammo the way the game's own pickups do: through the inventory's own GiveAmmo when it has one (the
@@ -110,6 +118,21 @@ public sealed class FalloutHealing : Component
 /// </summary>
 static class Health
 {
+	public static float? Get( GameObject who )
+	{
+		if ( !who.IsValid() ) return null;
+		foreach ( var component in who.Components.GetAll() )
+			if ( TypeLibrary.GetType( component.GetType() )?.GetProperty( "Health" ) is { } health && health.GetValue( component ) is float now ) return now;
+		return null;
+	}
+
+	public static void Set( GameObject who, float value )
+	{
+		if ( !who.IsValid() ) return;
+		foreach ( var component in who.Components.GetAll() )
+			if ( TypeLibrary.GetType( component.GetType() )?.GetProperty( "Health" ) is { } health && health.GetValue( component ) is float ) { health.SetValue( component, value ); return; }
+	}
+
 	public static void Add( GameObject who, float amount )
 	{
 		if ( amount <= 0 || !who.IsValid() ) return;

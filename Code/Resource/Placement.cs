@@ -50,7 +50,7 @@ internal static class Placement
 	}
 
 	/// <summary>Makes a placed weapon, ammo box or aid item usable where it lies (<see cref="FalloutItem"/>).</summary>
-	public static void AttachItem( GameObject go, GameMount.BaseForm form, uint record )
+	public static void AttachItem( GameObject go, GameMount.BaseForm form, uint record, uint placedId = 0 )
 	{
 		var kind = form.Type switch
 		{
@@ -66,6 +66,7 @@ internal static class Placement
 		item.Kind = kind.Value;
 		item.Record = record;
 		item.Title = form.Name;
+		item.PlacedId = placedId;
 	}
 
 	/// <summary>
@@ -197,6 +198,7 @@ internal static class Placement
 		collider.Static = true;
 
 		door.Inaccessible = item.Inaccessible;
+		door.PlacedId = item.Id;
 		door.LockLevel = item.LockLevel;
 
 		// Doors creatures can open are left out of the navigation mesh: paths go through, and creatures open them as

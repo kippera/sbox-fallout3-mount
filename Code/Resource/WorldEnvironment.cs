@@ -57,6 +57,9 @@ public sealed class WorldEnvironment : Component
 		host = GameMount.Current;
 		world = host?.World( World );
 		if ( world is null ) return;
+		// The clock carries on from wherever the player came from
+		if ( TravelState.Hour is { } carried ) Hour = carried;
+		TravelState.Hour = Hour;
 
 		weather = RegionWeather();
 		if ( Weather.Evaluate( host, world, Hour, weather ) is { } w )
@@ -84,6 +87,7 @@ public sealed class WorldEnvironment : Component
 
 		// The game's clock
 		Hour = ((Hour + Time.Delta * TimeScale / 3600f) % 24f + 24f) % 24f;
+		TravelState.Hour = Hour;
 		if ( !nextRefresh ) return;
 		nextRefresh = 0.25f;
 

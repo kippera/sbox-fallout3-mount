@@ -64,7 +64,7 @@ internal sealed class CellScene( CellEntry cell ) : SceneLoader<GameMount>
 			if ( Model.Load( path ) is not { IsError: false } model ) continue;
 
 			var go = Placement.PlaceStatic( model, item, System.IO.Path.GetFileNameWithoutExtension( form.Model ), null, prop?.Kind ?? GameMount.PropKind.Static );
-			Placement.AttachItem( go, form, item.Base );
+			Placement.AttachItem( go, form, item.Base, item.Id );
 			var placedBounds = model.Bounds.Transform( go.WorldTransform );
 			bounds = bounds is { } known ? known.AddBBox( placedBounds ) : placedBounds;
 		}
