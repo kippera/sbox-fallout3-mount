@@ -169,9 +169,11 @@ internal sealed class CreatureLoader( string skeleton, string[] parts, float siz
 			var o = part.ReadObject( block, out int data, out int skin );
 			// Hair has a shape for under a hat and one for without: the one that doesn't apply stays out
 			if ( o.Hidden || (hiddenShape is not null && string.Equals( o.Name, hiddenShape, StringComparison.OrdinalIgnoreCase )) ) return;
-			// A person's piece hung from a bone (eyes, teeth, hair) is placed as the game places it, without its root's
-			// own transform (the eyes' and teeth's roots carry the head bone's turn, the hair's none)
-			bool rootless = modelSpace && depth == 0 && Nif.IsNode( type ) && part.StringExtra( o, "Prn" ) is { } hung && byName.ContainsKey( hung );
+			// A person's FaceGen piece hung from the head (eyes, teeth, mouth: exported with a bone LOD note, "UPB") is
+			// placed without its root's transform, which carries the head bone's turn. Hair keeps the whole chain: some
+			// hairs turn their root and their shapes back again (Clover's, Bittercup's), which must stay paired
+			bool rootless = modelSpace && depth == 0 && Nif.IsNode( type ) && part.StringExtra( o, "Prn" ) is { } hung && byName.ContainsKey( hung )
+				&& part.StringExtra( o, "UPB" ) is not null;
 			var placement = rootless ? parent : parent.Then( o.Local );
 			placements[block] = (placement, o.Name);
 
