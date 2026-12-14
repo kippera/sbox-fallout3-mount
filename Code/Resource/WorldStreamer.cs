@@ -21,6 +21,18 @@ public sealed class WorldStreamer : Component
 	/// <summary>How long building cells may take each frame, in milliseconds.</summary>
 	[Property] public float BudgetMs { get; set; } = 4f;
 
+	/// <summary>
+	/// The least spent placing a frame, when frames are slow: like the game, which gives cell loading a millisecond a
+	/// frame and its extra only while the frame rate allows (iBackgroundLoadMilliseconds, ...ExtraMilliseconds).
+	/// </summary>
+	[Property] public float MinBudgetMs { get; set; } = 1.5f;
+
+	/// <summary>
+	/// Cells left behind stay built but switched off, up to this many, so turning back costs nothing (the game keeps
+	/// 36: uExterior Cell Buffer).
+	/// </summary>
+	[Property] public int CellBuffer { get; set; } = 36;
+
 	/// <summary>A cell's size in game units.</summary>
 	const float CellSize = 4096f;
 
@@ -55,6 +67,12 @@ public sealed class WorldStreamer : Component
 		public float? MinHeight, MaxHeight;
 		public bool Building;
 		public bool Live;
+
+		/// <summary>Built but switched off, out of range (the cell buffer).</summary>
+		public bool Parked;
+
+		/// <summary>Read ahead of being needed: its models are loading, nothing is placed yet.</summary>
+		public bool Primed;
 		public readonly List<Pending> Pending = new();
 	}
 
@@ -158,12 +176,26 @@ public sealed class WorldStreamer : Component
 		return slot;
 	}
 
-	/// <summary>Drops cells well behind everyone. A read still running for one is simply ignored when it finishes.</summary>
+	/// <summary>
+	/// Cells behind everyone: a built one is switched off and kept (the cell buffer), coming back on as soon as it's in
+	/// range again; past the buffer's size the farthest are dropped, as are cells left half done. A read still running
+	/// for a dropped cell is simply ignored when it finishes.
+	/// </summary>
 	void Unload( List<(int X, int Y)> focus )
 	{
 		List<(int X, int Y)> gone = null;
+		var parked = new List<(int Distance, (int X, int Y) At)>();
 		foreach ( var (at, slot) in slots )
-			if ( Distance( at.X, at.Y, focus ) > LoadRadius + 1 ) (gone ??= new()).Add( at );
+		{
+			int distance = Distance( at.X, at.Y, focus );
+			if ( slot.Parked && distance <= LoadRadius ) Unpark( slot );
+			else if ( slot.Live && !slot.Parked && distance > LoadRadius + 1 ) Park( slot );
+			else if ( !slot.Live && distance > LoadRadius + 2 ) (gone ??= new()).Add( at );
+			if ( slot.Parked ) parked.Add( (distance, at) );
+		}
+
+		if ( parked.Count > CellBuffer )
+			foreach ( var (_, at) in parked.OrderByDescending( p => p.Distance ).Take( parked.Count - CellBuffer ) ) (gone ??= new()).Add( at );
 		if ( gone is null ) return;
 
 		foreach ( var at in gone )
@@ -171,8 +203,22 @@ public sealed class WorldStreamer : Component
 			var slot = slots[at];
 			slots.Remove( at );
 			if ( slot.Root.IsValid() ) slot.Root.Destroy();
-			if ( navigation && slot.Live ) Scene.NavMesh.UnloadTiles( Bounds( slot ) );
+			if ( navigation && slot.Live && !slot.Parked ) Scene.NavMesh.UnloadTiles( Bounds( slot ) );
 		}
+	}
+
+	void Park( Slot slot )
+	{
+		slot.Parked = true;
+		if ( slot.Root.IsValid() ) slot.Root.Enabled = false;
+		if ( navigation ) Scene.NavMesh.UnloadTiles( Bounds( slot ) );
+	}
+
+	void Unpark( Slot slot )
+	{
+		slot.Parked = false;
+		if ( slot.Root.IsValid() ) slot.Root.Enabled = true;
+		if ( navigation ) Scene.NavMesh.RequestTilesGeneration( Bounds( slot ) );
 	}
 
 	/// <summary>The land under and around each focus, built right now if it's missing, so nobody falls through the world.</summary>
@@ -193,12 +239,16 @@ public sealed class WorldStreamer : Component
 				}
 	}
 
-	/// <summary>Starts reading every wanted cell that isn't yet.</summary>
+	/// <summary>
+	/// Starts reading every wanted cell that isn't yet, and the ring just beyond them: read ahead, those load their
+	/// models in the background, so when someone walks that way there's little left to do but place them.
+	/// </summary>
 	void Queue( List<(int X, int Y)> focus )
 	{
+		int reach = LoadRadius + 1;
 		foreach ( var f in focus )
-			for ( int dx = -LoadRadius; dx <= LoadRadius; dx++ )
-				for ( int dy = -LoadRadius; dy <= LoadRadius; dy++ )
+			for ( int dx = -reach; dx <= reach; dx++ )
+				for ( int dy = -reach; dy <= reach; dy++ )
 				{
 					var slot = SlotAt( f.X + dx, f.Y + dy );
 					if ( slot.Read is not null || slot.Building || slot.Live ) continue;
@@ -280,11 +330,21 @@ public sealed class WorldStreamer : Component
 	void Build( List<(int X, int Y)> focus )
 	{
 		var timer = Stopwatch.StartNew();
-		bool Spent() => timer.Elapsed.TotalMilliseconds >= BudgetMs;
+		// The full budget while frames are quick, the least when they're slow (the game's extra-time-by-frame-rate)
+		float budget = Time.Delta < 1f / 55f ? BudgetMs : Time.Delta > 1f / 30f ? MinBudgetMs : (BudgetMs + MinBudgetMs) * 0.5f;
+		bool Spent() => timer.Elapsed.TotalMilliseconds >= budget;
 
 		foreach ( var slot in slots.Values.Where( s => !s.Live ).OrderBy( s => Distance( s.X, s.Y, focus ) ).ToList() )
 		{
 			if ( Spent() ) return;
+
+			// Read ahead: get its models loading, place nothing yet
+			if ( !slot.Building && Distance( slot.X, slot.Y, focus ) > LoadRadius )
+			{
+				if ( !slot.Primed && slot.Read is { IsCompletedSuccessfully: true } ahead ) Prime( slot, ahead.Result );
+				continue;
+			}
+
 			if ( !slot.Building && !Start( slot ) ) continue;
 
 			for ( int i = 0; i < slot.Pending.Count; )
@@ -295,6 +355,21 @@ public sealed class WorldStreamer : Component
 			}
 
 			if ( slot.Pending.Count == 0 ) GoLive( slot );
+		}
+	}
+
+	/// <summary>A cell read ahead of need: its models (and effects) start loading on their own; nothing is placed.</summary>
+	void Prime( Slot slot, CellData data )
+	{
+		slot.Primed = true;
+		foreach ( var item in data.Objects )
+		{
+			if ( host.Base( item.Base ) is not { } form ) continue;
+			var placed = form.Type is "TREE" or "DOOR" ? null : host.PlacedModel( form.Model );
+			var path = form.Type == "DOOR" ? host.StaticModelPath( form.Model ) : placed?.Path;
+			if ( path is null ) continue;
+			Load( path );
+			if ( placed?.Kind == GameMount.PropKind.Effect ) Warm( path );
 		}
 	}
 
