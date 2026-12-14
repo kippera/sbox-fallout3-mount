@@ -26,6 +26,17 @@ public sealed class FalloutGun : BaseCombatWeapon
 	/// <summary>Sounds the first-person animations make, as "clip|seconds|SOUN id" (a reload's magazine out, in, chamber).</summary>
 	[Property] public List<string> MotionKeys { get; set; } = [];
 
+	public enum WeaponKind { Gun, Melee, Thrown, Mine }
+
+	/// <summary>What it does when used: shoots, swings (melee and fists), is thrown (grenades), or is put down (mines).</summary>
+	[Property] public WeaponKind Kind { get; set; } = WeaponKind.Gun;
+
+	/// <summary>
+	/// When in each attack animation the deed is done, as "clip|seconds": a swing's blow lands ("Hit"), a grenade
+	/// leaves the hand and a mine is put down ("Release").
+	/// </summary>
+	[Property] public List<string> ActionTimes { get; set; } = [];
+
 	/// <summary>Shots this far away still land; the game's own ranges are for its AI.</summary>
 	const float Range = 8000f;
 
@@ -126,7 +137,15 @@ public sealed class FalloutGun : BaseCombatWeapon
 		base.OnUpdate();
 		if ( Dropped.IsValid() && Dropped.Enabled == IsHeld ) Dropped.Enabled = !IsHeld;
 		if ( IsProxy ) return;
-		Aiming = IsHeld && Input.Down( "attack2" ) && !IsReloading;
+		// Only guns aim down sights; melee uses the secondary button for its power attack
+		Aiming = Kind == WeaponKind.Gun && IsHeld && Input.Down( "attack2" ) && !IsReloading;
+
+		if ( pendingAction is not null && actionAt )
+		{
+			var act = pendingAction;
+			pendingAction = null;
+			act();
+		}
 
 		// Through a scope the gun isn't seen, only the scope's view
 		if ( ViewModel.IsValid() && ViewModel.Enabled == Scoped ) ViewModel.Enabled = !Scoped;
@@ -163,7 +182,98 @@ public sealed class FalloutGun : BaseCombatWeapon
 		return base.GetMuzzleTransform();
 	}
 
-	public override void SecondaryAttack() { }
+	/// <summary>A melee weapon's power attack on the secondary button; nothing for the rest (it aims).</summary>
+	public override void SecondaryAttack()
+	{
+		if ( Kind == WeaponKind.Melee ) Swing( power: true );
+	}
+
+	Action pendingAction;
+	TimeUntil actionAt;
+	bool leftNext;
+
+	/// <summary>Does something when the attack animation reaches it (the blow landing, the grenade leaving the hand).</summary>
+	void After( string clip, float fallback, Action act )
+	{
+		float at = fallback;
+		foreach ( var entry in ActionTimes ?? [] )
+		{
+			var parts = entry.Split( '|' );
+			if ( parts.Length == 2 && parts[0] == clip && float.TryParse( parts[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var t ) ) at = t;
+		}
+		pendingAction = act;
+		actionAt = at / MathF.Max( Player?.AttackSpeed ?? 1f, 0.1f );
+	}
+
+	FalloutViewModel View => ViewModel.IsValid() ? ViewModel.GetComponent<FalloutViewModel>() : null;
+
+	/// <summary>
+	/// A swing (or a punch): right and left in turn, or the power attack; the blow lands when the animation says, on
+	/// whatever's at arm's reach in front: the weapon's damage (twice for a power attack), its impact and sound.
+	/// </summary>
+	void Swing( bool power )
+	{
+		if ( Gun is null || pendingAction is not null ) return;
+		var clip = power ? "power" : (leftNext ? "fire2" : "fire");
+		leftNext = !power && !leftNext;
+		View?.PlayAttack( clip );
+		if ( Gun.Effects is { FireSound: > 0 } fx ) GameMount.Current?.Play( fx.FireSound, GameObject );
+
+		After( clip, power ? 0.55f : 0.3f, () =>
+		{
+			if ( !this.IsValid() ) return;
+			var ray = AimRay;
+			// An arm's length times the weapon's reach: a knife at hand's length, a super sledge further
+			float reach = 64f + 40f * (Player?.Reach ?? 1f);
+			var tr = Scene.Trace.Ray( ray, reach )
+				.IgnoreGameObjectHierarchy( (Owner?.GameObject ?? GameObject).Root )
+				.WithoutTags( "trigger", "playerclip" )
+				.Radius( 6f )
+				.UseHitboxes()
+				.Run();
+			if ( !tr.Hit ) return;
+			ShootBullet( tr, Gun.Damage * (power ? 2f : 1f), power ? 600f : 250f );
+			FalloutFx.Impact( Gun.Effects, tr, Gun.Color );
+		} );
+	}
+
+	/// <summary>
+	/// A grenade thrown on the throw animation's release, flying as its projectile does and going off as it lands; or
+	/// a mine put down on the ground in front, arming and waiting.
+	/// </summary>
+	void ThrowOrPlace()
+	{
+		if ( Gun is null || pendingAction is not null ) return;
+		View?.PlayAttack( "fire" );
+		After( "fire", Kind == WeaponKind.Mine ? 1.5f : 0.87f, () =>
+		{
+			if ( !this.IsValid() ) return;
+			var ray = AimRay;
+			var holder = (Owner?.GameObject ?? GameObject).Root;
+			if ( Kind == WeaponKind.Thrown )
+			{
+				float speed = Gun.Speed > 0f ? Gun.Speed : 900f;
+				var from = ray.Position + ray.Forward * 24f + Vector3.Down * 6f;
+				// A little up from the aim, as an arm throws
+				var velocity = (ray.Forward + Vector3.Up * 0.15f).Normal * speed;
+				CreatureShot.Launch( Scene, from, velocity, Gun, holder, Attacker, GameObject );
+				return;
+			}
+
+			// The ground a step ahead, or at the feet
+			var ahead = ray.Position + ray.Forward.WithZ( 0 ).Normal * 48f;
+			var ground = Scene.Trace.Ray( ahead, ahead + Vector3.Down * 256f ).IgnoreGameObjectHierarchy( holder ).WithoutTags( "trigger", "playerclip" ).Run();
+			if ( !ground.Hit ) return;
+			var mine = new GameObject( true, "Fallout mine" );
+			mine.WorldPosition = ground.HitPosition;
+			mine.WorldRotation = Rotation.LookAt( ray.Forward.WithZ( 0 ).Normal, ground.Normal );
+			if ( !string.IsNullOrEmpty( WorldModelPath ) && Model.Load( WorldModelPath ) is { IsError: false } look )
+				mine.AddComponent<ModelRenderer>().Model = look;
+			var trap = mine.AddComponent<FalloutMine>();
+			trap.Gun = Gun;
+			trap.Attacker = Attacker;
+		} );
+	}
 
 	/// <summary>Through a scope: the scope's overlay instead of the crosshair.</summary>
 	public override void DrawHud( Painter painter, Vector2 center )
@@ -284,6 +394,8 @@ public sealed class FalloutGun : BaseCombatWeapon
 	public override void PrimaryAttack()
 	{
 		if ( Gun is null ) return;
+		if ( Kind == WeaponKind.Melee ) { Swing( power: false ); return; }
+		if ( Kind is WeaponKind.Thrown or WeaponKind.Mine ) { ThrowOrPlace(); return; }
 		if ( IsHeld && !TakePrimaryAmmo() ) return;
 
 		var ray = AimRay;
@@ -362,8 +474,17 @@ public sealed class FalloutViewModel : BaseWeaponModel
 		if ( Weapon?.Player is { EquipSound: > 0 } p ) GameMount.Current?.Play( p.EquipSound, GameObject );
 	}
 
+	/// <summary>Plays one attack by name (a melee swing, a throw), at the weapon's attack speed.</summary>
+	public void PlayAttack( string clip )
+	{
+		Play( clip, true );
+		if ( Renderer.IsValid() && Renderer.Sequence is not null ) Renderer.Sequence.PlaybackRate = Weapon?.Player?.AttackSpeed ?? 1f;
+	}
+
 	public override void OnAttack( Vector3? hitPoint = null, Vector3? origin = null )
 	{
+		// Melee, grenades and mines play their own attack (PlayAttack)
+		if ( Weapon is { Kind: not FalloutGun.WeaponKind.Gun } ) return;
 		// A held-loop gun loops its attack while spinning (OnUpdate), rather than restarting it every shot
 		if ( Weapon is { FireLoops: true } ) return;
 		Play( Weapon is { Aiming: true } && Has( "fire_sights" ) ? "fire_sights" : "fire", true );
@@ -384,6 +505,7 @@ public sealed class FalloutViewModel : BaseWeaponModel
 		if ( !Renderer.IsValid() || Renderer.Sequence is null || !Has( clip ) ) return;
 		Renderer.Sequence.Name = clip;
 		Renderer.Sequence.Looping = !oneShot;
+		Renderer.Sequence.PlaybackRate = 1f;
 		Renderer.Sequence.Time = 0;
 		playing = clip;
 		once = oneShot;

@@ -64,6 +64,32 @@ internal sealed class WeaponPrefab( WeaponStats stats, string prefix, string rig
 			weapon.StartingAmmo = weapon.ClipMaxSize * 6;
 			weapon.ReloadTime = Length( "reload" ) is > 0 and var reload ? reload : (stats.ReloadTime > 0 ? stats.ReloadTime : 2f);
 
+			// Melee, fists, grenades and mines: no ammo or reload; an attack at a time, as long as its animation runs, the
+			// deed done at the moment the animation marks (the blow's "Hit", the grenade's or mine's "Release")
+			weapon.Kind = prefix switch
+			{
+				"h2h" or "1hm" or "2hm" => FalloutGun.WeaponKind.Melee,
+				"1gt" => FalloutGun.WeaponKind.Thrown,
+				"1lm" or "1md" => FalloutGun.WeaponKind.Mine,
+				_ => FalloutGun.WeaponKind.Gun,
+			};
+			if ( weapon.Kind != FalloutGun.WeaponKind.Gun )
+			{
+				float speed = MathF.Max( player?.AttackSpeed ?? 1f, 0.1f );
+				weapon.UsesAmmo = false;
+				weapon.UsesClips = false;
+				weapon.PrimaryAmmoType = null;
+				weapon.PrimaryAutomatic = weapon.Kind == FalloutGun.WeaponKind.Melee;
+				weapon.PrimaryDelay = Math.Clamp( (Length( "fire" ) is > 0 and var swing ? swing : 1f) / speed, 0.25f, 4f );
+				weapon.SecondaryDelay = Math.Clamp( (Length( "power" ) is > 0 and var power ? power : 1.2f) / speed, 0.4f, 4f );
+				foreach ( var (clip, sequence) in sequences )
+				{
+					if ( sequence is null || clip is not ("fire" or "fire2" or "power") ) continue;
+					if ( (sequence.KeyTime( "Hit" ) ?? sequence.KeyTime( "Release" )) is { } at )
+						weapon.ActionTimes.Add( $"{clip}|{at.ToString( System.Globalization.CultureInfo.InvariantCulture )}" );
+				}
+			}
+
 			// The sounds the first-person animations mark: the reload's magazine out and in, the bolt
 			foreach ( var (clip, sequence) in sequences )
 			{
@@ -98,6 +124,10 @@ internal sealed class WeaponPrefab( WeaponStats stats, string prefix, string rig
 		{
 			"1hp" => "pistol",
 			"2hl" => "shoulder",
+			"h2h" => "fists",
+			"1hm" => Named( "knife" ) || Named( "switchblade" ) || Named( "combat knife" ) ? "knife" : "melee",
+			"2hm" => "melee_two_handed",
+			"1gt" or "1lm" or "1md" => "throwable",
 			_ when Named( "shotgun" ) => "shotgun",
 			_ when Named( "SMG" ) || Named( "submachine" ) => "smg",
 			_ => "rifle",

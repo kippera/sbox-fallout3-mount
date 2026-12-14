@@ -16,6 +16,10 @@ public sealed class WeaponEffects
 	/// <see cref="TracerSpeed"/>, as often as <see cref="TracerChance"/> says.
 	/// </summary>
 	public bool Hitscan { get; set; }
+
+	/// <summary>A mine's trigger distance (engine units) and a timed charge's fuse (seconds), from its projectile.</summary>
+	public float TriggerRange { get; set; }
+	public float Fuse { get; set; }
 	public float TracerSpeed { get; set; }
 
 	/// <summary>The fire sound is one loop held while firing, with its spin-up and spin-down (the minigun, the flamer).</summary>
@@ -81,6 +85,12 @@ public sealed class PlayerWeapon
 	public char ReloadVariant { get; set; } = 'a';
 
 	public float SightFov { get; set; } = 55f;
+
+	/// <summary>A melee weapon's reach, as the game's multiplier of an arm's length.</summary>
+	public float Reach { get; set; } = 1f;
+
+	/// <summary>How fast its attacks play (DNAM 60): a knife's quicker than a sledgehammer's.</summary>
+	public float AttackSpeed { get; set; } = 1f;
 
 	/// <summary>Aiming looks through a scope (DNAM flag 0x4): the gun hides and its overlay shows.</summary>
 	public bool HasScope { get; set; }
@@ -437,6 +447,29 @@ public sealed class CreatureShot : Component
 		shot.expires = 0.12f;
 		shot.line = Line( go, color, 1.2f );
 		shot.line.VectorPoints = [from, to];
+	}
+
+	/// <summary>
+	/// An explosion where nothing flew to it (a mine going off): the gun's explosion effect, and everything within its
+	/// splash reach hurt, less the further from the middle.
+	/// </summary>
+	public static void Detonate( Scene scene, Vector3 at, Vector3 normal, CreatureGun gun, GameObject attacker, GameObject weapon )
+	{
+		if ( gun is null ) return;
+		var effects = gun.Effects;
+		FalloutFx.Explosion( effects, at + normal * 4f, normal, gun.SplashRadius );
+		if ( gun.SplashRadius <= 0f ) return;
+
+		var hurt = new HashSet<Component.IDamageable>();
+		foreach ( var go in scene.FindInPhysics( new Sphere( at, gun.SplashRadius ) ) )
+		{
+			if ( go.GetComponentInParent<Component.IDamageable>() is not { } damageable || !hurt.Add( damageable ) ) continue;
+			float share = 1f - Math.Clamp( go.WorldPosition.Distance( at ) / gun.SplashRadius, 0f, 1f );
+			if ( share <= 0f ) continue;
+			var info = new DamageInfo( gun.SplashDamage * share, attacker, weapon ) { Position = go.WorldPosition, Origin = at };
+			info.Tags.Add( "explosion" );
+			damageable.OnDamage( info );
+		}
 	}
 
 	/// <summary>
