@@ -10,6 +10,10 @@ namespace Fallout;
 public sealed class WeaponEffects
 {
 	public uint FireSound { get; set; }
+
+	/// <summary>The fire sound is one loop held while firing, with its spin-up and spin-down (the minigun, the flamer).</summary>
+	public bool FireLoops { get; set; }
+
 	public string ProjectileModel { get; set; }
 
 	/// <summary>How far the projectile flies before it's gone (PROJ DATA range), in engine units; 0 when not given.</summary>
@@ -169,6 +173,8 @@ public sealed class CreatureAttack : BaseCombatWeapon
 
 	int lastMelee = -1;
 	TimeSince sinceFireSound;
+	FireLoopPlayer fireLoop;
+	uint fireLoopSound;
 	CreatureGun gun;
 	TimeSince sinceChoseGun;
 	int shotsInClip;
@@ -295,6 +301,19 @@ public sealed class CreatureAttack : BaseCombatWeapon
 		ShootBullet( tr, strikePower ? Damage * 2f : Damage, strikePower ? 400f : 150f, Attacker, GameObject );
 	}
 
+	protected override void OnUpdate()
+	{
+		base.OnUpdate();
+		// A firing loop spins down a moment after the creature's last shot
+		fireLoop?.Update( GameObject, 0.3f );
+	}
+
+	protected override void OnDisabled()
+	{
+		base.OnDisabled();
+		fireLoop?.Release( GameObject );
+	}
+
 	/// <summary>One shot from the creature's muzzle at its target, strayed by the gun's spread.</summary>
 	void Fire( BaseNpc npc, CreatureGun with )
 	{
@@ -319,7 +338,14 @@ public sealed class CreatureAttack : BaseCombatWeapon
 		if ( effects is not null )
 		{
 			// The shot's sound, no faster than a sound can be heard apart; the muzzle flash and its light
-			if ( sinceFireSound > 0.06f )
+			if ( effects.FireLoops && GameMount.Current is { } mount )
+			{
+				// One loop while the shots keep coming, spinning down when they stop
+				if ( fireLoopSound != effects.FireSound ) { fireLoop?.Release( GameObject ); fireLoop = null; fireLoopSound = effects.FireSound; }
+				if ( fireLoop is null && mount.FireLoop( effects.FireSound ) is { } loop ) fireLoop = new FireLoopPlayer( loop );
+				fireLoop?.Hold( GameObject );
+			}
+			else if ( sinceFireSound > 0.06f )
 			{
 				GameMount.Current?.Play( effects.FireSound, muzzle );
 				sinceFireSound = 0;

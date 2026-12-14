@@ -110,12 +110,39 @@ public sealed class FalloutGun : BaseCombatWeapon
 		WorldModel = go;
 	}
 
+	FireLoopPlayer fireLoop;
+
+	/// <summary>
+	/// Guns that fire one held loop (the minigun, the flamer) spin up while the trigger's held: the loop's sound starts,
+	/// and the gun fires once it's reached its loop; letting go spins it down.
+	/// </summary>
+	FireLoopPlayer FireLoop => fireLoop ??= Gun?.Effects is { FireLoops: true } e && GameMount.Current?.FireLoop( e.FireSound ) is { } loop ? new FireLoopPlayer( loop ) : null;
+
 	protected override void OnUpdate()
 	{
 		base.OnUpdate();
 		if ( Dropped.IsValid() && Dropped.Enabled == IsHeld ) Dropped.Enabled = !IsHeld;
 		if ( IsProxy ) return;
 		Aiming = IsHeld && Input.Down( "attack2" ) && !IsReloading;
+
+		if ( FireLoop is { } loop )
+		{
+			if ( IsHeld && Input.Down( "attack1" ) && !IsReloading && (Clip1 > 0 || !UsesAmmo) ) loop.Hold( GameObject );
+			loop.Update( GameObject, 0.05f );
+		}
+	}
+
+	/// <summary>A held-loop gun with its loop running: its barrels spin (or its flame roars) the whole time.</summary>
+	public bool Spinning => fireLoop?.Running ?? false;
+
+	public bool FireLoops => Gun?.Effects?.FireLoops ?? false;
+
+	public override bool CanPrimaryAttack() => base.CanPrimaryAttack() && (FireLoop is not { } loop || loop.SpunUp);
+
+	protected override void OnDisabled()
+	{
+		base.OnDisabled();
+		fireLoop?.Release( GameObject );
 	}
 
 	/// <summary>The muzzle of the gun as drawn: its projectile node, else the gun's own origin.</summary>
@@ -186,7 +213,7 @@ public sealed class FalloutGun : BaseCombatWeapon
 			CreatureShot.Launch( Scene, muzzle, towards * Gun.Speed, Gun, (Owner?.GameObject ?? GameObject).Root, Attacker, GameObject );
 		}
 
-		if ( sinceFireSound > 0.06f && GameMount.Current is { } mount )
+		if ( FireLoop is null && sinceFireSound > 0.06f && GameMount.Current is { } mount )
 		{
 			mount.Play( Player is { FireSound2D: > 0 } p ? p.FireSound2D : effects?.FireSound ?? 0, GameObject );
 			sinceFireSound = 0;
@@ -229,8 +256,12 @@ public sealed class FalloutViewModel : BaseWeaponModel
 		if ( Weapon?.Player is { EquipSound: > 0 } p ) GameMount.Current?.Play( p.EquipSound, GameObject );
 	}
 
-	public override void OnAttack( Vector3? hitPoint = null, Vector3? origin = null ) =>
+	public override void OnAttack( Vector3? hitPoint = null, Vector3? origin = null )
+	{
+		// A held-loop gun loops its attack while spinning (OnUpdate), rather than restarting it every shot
+		if ( Weapon is { FireLoops: true } ) return;
 		Play( Weapon is { Aiming: true } && Has( "fire_sights" ) ? "fire_sights" : "fire", true );
+	}
 
 	public override void OnReloadStart() => Play( "reload", true );
 	public override void OnReloadFinish() => Play( Idle, false );
@@ -258,9 +289,11 @@ public sealed class FalloutViewModel : BaseWeaponModel
 		// The renderer's animation state only exists once its model is up, a frame or so after the gun is made
 		if ( !Renderer.IsValid() || Renderer.Sequence is null ) return;
 
+		// A held-loop gun spinning loops its attack; stopping, it settles back
+		if ( Weapon is { Spinning: true } && !once && playing != "fire" && Has( "fire" ) ) Play( "fire", false );
 		// A one-off (equip, fire, reload) runs to its end, then the gun settles back to the aim or the sights
-		if ( once && Renderer.Sequence.IsFinished && Weapon is not { IsReloading: true } ) Play( Idle, false );
-		else if ( !once && playing != Idle ) Play( Idle, false );
+		else if ( once && Renderer.Sequence.IsFinished && Weapon is not { IsReloading: true } ) Play( Idle, false );
+		else if ( !once && playing != Idle && Weapon is not { Spinning: true } ) Play( Idle, false );
 
 		Keys();
 	}

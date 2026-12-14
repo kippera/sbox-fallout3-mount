@@ -229,8 +229,9 @@ public sealed partial class GameMount : BaseGameMount
 
 		// Firing: the 3D shot sound, or for guns that only loop (the minigun's spin) that loop
 		uint fireSound = Ref( weaponFile, weapon, "SNAM" );
-		if ( fireSound == 0 ) fireSound = Ref( weaponFile, weapon, "NAM7" );
-		var effects = new WeaponEffects { FireSound = fireSound };
+		bool loops = false;
+		if ( fireSound == 0 ) { fireSound = Ref( weaponFile, weapon, "NAM7" ); loops = fireSound != 0; }
+		var effects = new WeaponEffects { FireSound = fireSound, FireLoops = loops };
 
 		if ( Form( weaponFile, BitConverter.ToUInt32( dnam, 36 ) ) is { Record.Type: "PROJ" } projectileForm
 			&& projectileForm.Record.Field( "DATA" ) is { Length: >= 52 } shot )
