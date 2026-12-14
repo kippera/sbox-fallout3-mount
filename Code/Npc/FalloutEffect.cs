@@ -202,10 +202,35 @@ public sealed class FalloutEffect : Component
 			Rotation.LookAt( new Vector3( r.M00, r.M10, r.M20 ), new Vector3( r.M02, r.M12, r.M22 ) ), p.Scale );
 	}
 
+	/// <summary>Time a distant placed effect hasn't been updated for yet (<see cref="OnUpdate"/>).</summary>
+	float behind;
+
+	/// <summary>
+	/// How far a placed effect (a campfire, a smoke plume) plays at full rate; out to <see cref="FarCells"/> it catches up
+	/// ten times a second; past that, where nobody can make it out, it waits. In cells (engine units at the mount's scale).
+	/// </summary>
+	const float NearCells = 1f, FarCells = 3f;
+
 	protected override void OnUpdate()
 	{
 		if ( !built ) return;
 		float dt = Time.Delta;
+
+		// Only placed effects: a shot's or an explosion's always play out
+		if ( !owned && Scene.Camera is { } camera )
+		{
+			float cell = 4096f * GameMount.Scale;
+			float away = (camera.WorldPosition - WorldPosition).Length;
+			if ( away > FarCells * cell ) return;
+			if ( away > NearCells * cell )
+			{
+				behind += dt;
+				if ( behind < 0.1f ) return;
+				dt = MathF.Min( behind, 0.25f );
+			}
+			behind = 0f;
+		}
+
 		Age += dt;
 
 		// A placed effect whose idle sequence plays once (a burst of steam) starts it again; a held one never moves on

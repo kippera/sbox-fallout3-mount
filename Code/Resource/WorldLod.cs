@@ -130,7 +130,7 @@ public sealed class WorldLod : Component
 		{
 			// Sunk only where the loaded land is (the shader, by distance from the camera), so it never floats far
 			// things over it: fully under the loaded square, its own height a little past it
-			int loaded = Streamer()?.LoadRadius ?? 2;
+			int loaded = Streamer() is { } streamer ? Math.Max( streamer.TerrainRadius, streamer.LoadRadius ) : 2;
 			float cell = 4096f * GameMount.Scale;
 			var range = new Vector2( (loaded + 1f) * cell, (loaded + 1.6f) * cell );
 			foreach ( var material in model.Materials )

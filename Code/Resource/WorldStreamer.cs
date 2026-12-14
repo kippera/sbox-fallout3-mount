@@ -4,10 +4,12 @@ using Fallout.Formats;
 namespace Fallout;
 
 /// <summary>
-/// Keeps the world's cells loaded around every player: their land, water and placed objects, in a square of
-/// (2 × LoadRadius + 1) cells each way, and unloads cells left behind. A cell is read on a worker thread and then
-/// built on the main thread a few milliseconds a frame, so moving around doesn't hitch; only the land right under
-/// someone is built at once, so nobody falls through. Everything is built locally on each client and never networked.
+/// Keeps the world's cells loaded around every player, in two rings as the game does with its distant land: the land
+/// and water of every cell within <see cref="TerrainRadius"/>, and within <see cref="LoadRadius"/> their placed
+/// objects too. Cells are read on worker threads and built on the main thread a few milliseconds a frame, so moving
+/// around doesn't hitch; only the land right under someone is built at once, so nobody falls through. Land only gets
+/// its physics once it's within the objects' ring, where people walk. Everything is built locally on each client and
+/// never networked.
 /// </summary>
 [Title( "Fallout 3 World Streamer" ), Category( "Fallout 3" ), Icon( "public" )]
 public sealed class WorldStreamer : Component
@@ -15,8 +17,11 @@ public sealed class WorldStreamer : Component
 	/// <summary>The worldspace (WRLD) form id.</summary>
 	[Property] public uint World { get; set; }
 
-	/// <summary>How many cells around a player's own are loaded, each way.</summary>
+	/// <summary>How many cells around a player's own have their objects loaded, each way (the game's uGridsToLoad 5).</summary>
 	[Property] public int LoadRadius { get; set; } = 2;
+
+	/// <summary>How many cells around a player's own have their real land and water, each way; past it, the distant land.</summary>
+	[Property] public int TerrainRadius { get; set; } = 4;
 
 	/// <summary>How long building cells may take each frame, in milliseconds.</summary>
 	[Property] public float BudgetMs { get; set; } = 4f;
@@ -28,8 +33,8 @@ public sealed class WorldStreamer : Component
 	[Property] public float MinBudgetMs { get; set; } = 1.5f;
 
 	/// <summary>
-	/// Cells left behind stay built but switched off, up to this many, so turning back costs nothing (the game keeps
-	/// 36: uExterior Cell Buffer).
+	/// Cells left behind keep their objects built but switched off, up to this many, so turning back costs nothing (the
+	/// game keeps 36: uExterior Cell Buffer).
 	/// </summary>
 	[Property] public int CellBuffer { get; set; } = 36;
 
@@ -39,12 +44,11 @@ public sealed class WorldStreamer : Component
 	// Editor markers for where the console puts the player; nothing to see
 	const uint CocMarkerHeading = 0x32, XMarkerHeading = 0x34;
 
-	/// <summary>What a worker thread read for a cell: its record, its objects and its land ready to build.</summary>
+	/// <summary>What a worker thread read for a cell: its record and its objects.</summary>
 	sealed class CellData
 	{
 		public CellEntry Cell;
 		public List<Placed> Objects = new();
-		public TerrainMesh Mesh;
 	}
 
 	/// <summary>
@@ -53,22 +57,33 @@ public sealed class WorldStreamer : Component
 	/// </summary>
 	readonly record struct Pending( Placed Item, GameMount.BaseForm Form, string Path, bool Door, Task Effect );
 
-	/// <summary>One grid cell's progress: Reading (on a worker), then Building (a frame at a time), then Live.</summary>
+	/// <summary>
+	/// One grid cell. Its land: read (on a worker), then built to be seen, then given physics when it's near. Its
+	/// objects: read, then built a frame at a time, then live; parked (switched off) when left behind.
+	/// </summary>
 	sealed class Slot
 	{
 		public int X, Y;
-		public Task<CellData> Read;
 		public GameObject Root;
 
-		/// <summary>The land is built, or known to be missing.</summary>
-		public bool HasTerrain;
+		public Task<TerrainMesh> LandRead;
+
+		/// <summary>The land is built, or known to be missing; and whether it can be stood on.</summary>
+		public bool HasTerrain, HasCollision;
+
+		/// <summary>The land's mesh, kept while it has no physics yet.</summary>
+		public TerrainMesh Mesh;
+		public GameObject Land;
 
 		/// <summary>The land's lowest and highest point, in game units, if it has land.</summary>
 		public float? MinHeight, MaxHeight;
+
+		public Task<CellData> Read;
+		public GameObject Objects;
 		public bool Building;
 		public bool Live;
 
-		/// <summary>Built but switched off, out of range (the cell buffer).</summary>
+		/// <summary>Objects built but switched off, out of range (the cell buffer).</summary>
 		public bool Parked;
 
 		/// <summary>Read ahead of being needed: its models are loading, nothing is placed yet.</summary>
@@ -104,6 +119,7 @@ public sealed class WorldStreamer : Component
 			return;
 		}
 		parent = world.UsesParentLand ? host.World( world.Parent ) : null;
+		TerrainRadius = Math.Max( TerrainRadius, LoadRadius );
 
 		// The world's persistent objects (doors, map markers, quest items) all sit in one cell; share them out by position
 		var (placed, refs) = host.PersistentOf( World );
@@ -143,14 +159,15 @@ public sealed class WorldStreamer : Component
 	}
 
 	/// <summary>
-	/// Tells the shaders which cells around the first focus are built (a square of 2 x LoadRadius + 1 cells, up to 7
-	/// across), so distant buildings give way cell by cell to the real ones instead of a whole 4x4 block at once.
+	/// Tells the shaders which cells around the first focus have their objects built (a square of 2 x LoadRadius + 1
+	/// cells, up to 7 across, 16 cells to each of the four words), so distant buildings give way cell by cell to the
+	/// real ones instead of a whole 4x4 block at once.
 	/// </summary>
 	void PublishLoaded( (int X, int Y) centre )
 	{
 		int side = Math.Min( 2 * LoadRadius + 1, 7 );
 		int half = side / 2;
-		var words = new float[3];
+		var words = new float[4];
 		for ( int dy = 0; dy < side; dy++ )
 			for ( int dx = 0; dx < side; dx++ )
 			{
@@ -160,7 +177,7 @@ public sealed class WorldStreamer : Component
 			}
 		float cell = CellSize * GameMount.Scale;
 		Scene.RenderAttributes.Set( "FalloutLoadedArea", new Vector4( (centre.X - half) * cell, (centre.Y - half) * cell, cell, side ) );
-		Scene.RenderAttributes.Set( "FalloutLoadedMask", new Vector4( words[0], words[1], words[2], 0 ) );
+		Scene.RenderAttributes.Set( "FalloutLoadedMask", new Vector4( words[0], words[1], words[2], words[3] ) );
 	}
 
 	protected override void OnDestroy()
@@ -199,27 +216,33 @@ public sealed class WorldStreamer : Component
 	}
 
 	/// <summary>
-	/// Cells behind everyone: a built one is switched off and kept (the cell buffer), coming back on as soon as it's in
-	/// range again; past the buffer's size the farthest are dropped, as are cells left half done. A read still running
-	/// for a dropped cell is simply ignored when it finishes.
+	/// Cells behind everyone. Past the land's ring a cell goes entirely. Inside it, built objects left behind are
+	/// switched off and kept (the cell buffer), coming back on as soon as they're in range again; past the buffer's
+	/// size the farthest are dropped, as are objects left half done. A read still running for something dropped is
+	/// simply ignored when it finishes.
 	/// </summary>
 	void Unload( List<(int X, int Y)> focus )
 	{
 		List<(int X, int Y)> gone = null;
-		var parked = new List<(int Distance, (int X, int Y) At)>();
+		List<Slot> dropObjects = null;
+		var parked = new List<(int Distance, Slot Slot)>();
 		foreach ( var (at, slot) in slots )
 		{
 			int distance = Distance( at.X, at.Y, focus );
+			if ( distance > TerrainRadius + 1 ) { (gone ??= new()).Add( at ); continue; }
+
 			if ( slot.Parked && distance <= LoadRadius ) Unpark( slot );
 			else if ( slot.Live && !slot.Parked && distance > LoadRadius + 1 ) Park( slot );
-			else if ( !slot.Live && distance > LoadRadius + 2 ) (gone ??= new()).Add( at );
-			if ( slot.Parked ) parked.Add( (distance, at) );
+			else if ( !slot.Live && (slot.Building || slot.Primed || slot.Read is not null) && distance > LoadRadius + 2 ) (dropObjects ??= new()).Add( slot );
+			if ( slot.Parked ) parked.Add( (distance, slot) );
 		}
 
 		if ( parked.Count > CellBuffer )
-			foreach ( var (_, at) in parked.OrderByDescending( p => p.Distance ).Take( parked.Count - CellBuffer ) ) (gone ??= new()).Add( at );
-		if ( gone is null ) return;
+			foreach ( var (_, slot) in parked.OrderByDescending( p => p.Distance ).Take( parked.Count - CellBuffer ) ) (dropObjects ??= new()).Add( slot );
+		if ( dropObjects is not null )
+			foreach ( var slot in dropObjects ) DropObjects( slot );
 
+		if ( gone is null ) return;
 		foreach ( var at in gone )
 		{
 			var slot = slots[at];
@@ -229,17 +252,28 @@ public sealed class WorldStreamer : Component
 		}
 	}
 
+	/// <summary>A cell's objects gone (its land stays), to be read and built again if anyone comes back.</summary>
+	void DropObjects( Slot slot )
+	{
+		if ( navigation && slot.Live && !slot.Parked ) Scene.NavMesh.UnloadTiles( Bounds( slot ) );
+		if ( slot.Objects.IsValid() ) slot.Objects.Destroy();
+		slot.Objects = null;
+		slot.Read = null;
+		slot.Building = slot.Live = slot.Parked = slot.Primed = false;
+		slot.Pending.Clear();
+	}
+
 	void Park( Slot slot )
 	{
 		slot.Parked = true;
-		if ( slot.Root.IsValid() ) slot.Root.Enabled = false;
+		if ( slot.Objects.IsValid() ) slot.Objects.Enabled = false;
 		if ( navigation ) Scene.NavMesh.UnloadTiles( Bounds( slot ) );
 	}
 
 	void Unpark( Slot slot )
 	{
 		slot.Parked = false;
-		if ( slot.Root.IsValid() ) slot.Root.Enabled = true;
+		if ( slot.Objects.IsValid() ) slot.Objects.Enabled = true;
 		if ( navigation ) Scene.NavMesh.RequestTilesGeneration( Bounds( slot ) );
 	}
 
@@ -252,37 +286,46 @@ public sealed class WorldStreamer : Component
 				for ( int dy = -1; dy <= 1; dy++ )
 				{
 					var slot = SlotAt( f.X + dx, f.Y + dy );
-					if ( slot.HasTerrain ) continue;
+					if ( slot.HasTerrain )
+					{
+						if ( !slot.HasCollision ) AddCollision( slot );
+						continue;
+					}
 
 					TerrainMesh mesh = null;
 					try { mesh = PrepareTerrain( slot.X, slot.Y ); }
 					catch ( Exception e ) { Log.Warning( e, $"Couldn't read the land of {world.EditorId} {slot.X},{slot.Y}" ); }
-					BuildTerrain( slot, mesh );
+					slot.LandRead = null;
+					BuildTerrain( slot, mesh, true );
 				}
 	}
 
 	/// <summary>
-	/// Starts reading every wanted cell that isn't yet, and the ring just beyond them: read ahead, those load their
-	/// models in the background, so when someone walks that way there's little left to do but place them.
+	/// Starts reading what's wanted and not yet read: the land of every cell in its ring, and the objects of every
+	/// cell in theirs and the ring just beyond. Read ahead, those load their models in the background, so when
+	/// someone walks that way there's little left to do but place them.
 	/// </summary>
 	void Queue( List<(int X, int Y)> focus )
 	{
-		int reach = LoadRadius + 1;
 		foreach ( var f in focus )
-			for ( int dx = -reach; dx <= reach; dx++ )
-				for ( int dy = -reach; dy <= reach; dy++ )
+			for ( int dx = -TerrainRadius; dx <= TerrainRadius; dx++ )
+				for ( int dy = -TerrainRadius; dy <= TerrainRadius; dy++ )
 				{
-					var slot = SlotAt( f.X + dx, f.Y + dy );
-					if ( slot.Read is not null || slot.Building || slot.Live ) continue;
+					int x = f.X + dx, y = f.Y + dy;
+					int distance = Distance( x, y, focus );
+					if ( distance > TerrainRadius ) continue;
+					var slot = SlotAt( x, y );
 
-					int x = slot.X, y = slot.Y;
-					bool withTerrain = !slot.HasTerrain;
-					slot.Read = GameTask.RunInThreadAsync( () => ReadCell( x, y, withTerrain ) );
+					if ( !slot.HasTerrain && slot.LandRead is null )
+						slot.LandRead = GameTask.RunInThreadAsync( () => PrepareTerrain( x, y ) );
+
+					if ( distance <= LoadRadius + 1 && slot.Read is null && !slot.Building && !slot.Live )
+						slot.Read = GameTask.RunInThreadAsync( () => ReadCell( x, y ) );
 				}
 	}
 
-	/// <summary>Worker thread: a cell's objects (its own and the persistent ones standing in it) and its land.</summary>
-	CellData ReadCell( int x, int y, bool withTerrain )
+	/// <summary>Worker thread: a cell's objects (its own and the persistent ones standing in it).</summary>
+	CellData ReadCell( int x, int y )
 	{
 		var data = new CellData();
 		if ( world.Cells.TryGetValue( (x, y), out var cell ) )
@@ -296,7 +339,6 @@ public sealed class WorldStreamer : Component
 		// done here, off the main thread, so placing the cell only looks it up
 		foreach ( var model in data.Objects.Select( o => host.Base( o.Base ) ).Where( f => f is { Type: not ("TREE" or "DOOR") } ).Select( f => f.Value.Model ).Distinct() )
 			if ( !string.IsNullOrEmpty( model ) ) host.PlacedModel( model );
-		if ( withTerrain ) data.Mesh = PrepareTerrain( x, y );
 		return data;
 	}
 
@@ -325,34 +367,79 @@ public sealed class WorldStreamer : Component
 		return slot.Root;
 	}
 
-	void BuildTerrain( Slot slot, TerrainMesh mesh )
+	/// <summary>Where a cell's objects go, under its root: switched off together when the cell is parked.</summary>
+	GameObject ObjectsOf( Slot slot )
+	{
+		if ( !slot.Objects.IsValid() )
+			slot.Objects = new GameObject( RootOf( slot ), true, "Objects" ) { NetworkMode = NetworkMode.Never };
+		return slot.Objects;
+	}
+
+	/// <summary>
+	/// A cell's land and water. With <paramref name="collision"/> it can be stood on; without, it's only drawn (distant
+	/// land), and its mesh is kept to give it physics when someone comes near (<see cref="AddCollision"/>).
+	/// </summary>
+	void BuildTerrain( Slot slot, TerrainMesh mesh, bool collision )
 	{
 		slot.HasTerrain = true;
+		slot.HasCollision = mesh is null || collision;
+		var root = RootOf( slot );
+		if ( mesh is not null )
+		{
+			slot.MinHeight = mesh.MinHeight;
+			slot.MaxHeight = mesh.MaxHeight;
+		}
+		world.Cells.TryGetValue( (slot.X, slot.Y), out var cell );
+		WorldEnvironment.AddCellWater( root, world, cell, slot.X, slot.Y, slot.MinHeight );
 		if ( mesh is null ) return;
-		slot.MinHeight = mesh.MinHeight;
-		slot.MaxHeight = mesh.MaxHeight;
 
 		Model model;
-		try { model = TerrainBuilder.Build( mesh, $"fallout3/land/{World:x8}/{slot.X}_{slot.Y}" ); }
+		try { model = TerrainBuilder.Build( mesh, $"fallout3/land/{World:x8}/{slot.X}_{slot.Y}", collision ); }
 		catch ( Exception e )
 		{
 			Log.Warning( e, $"Couldn't build the land of {world.EditorId} {slot.X},{slot.Y}" );
+			slot.HasCollision = true;
 			return;
 		}
-		if ( model is null ) return;
+		if ( model is null ) { slot.HasCollision = true; return; }
 
 		var go = new GameObject( true, "Land" );
-		go.Parent = RootOf( slot );
+		go.Parent = root;
 		go.WorldPosition = GameMount.ToEngine( new Vector3( slot.X * CellSize, slot.Y * CellSize, 0 ) );
 		go.WorldRotation = Rotation.Identity;
 		go.AddComponent<ModelRenderer>().Model = model;
+		slot.Land = go;
 
-		var collider = go.AddComponent<ModelCollider>();
-		collider.Model = model;
-		collider.Static = true;
+		if ( collision )
+		{
+			var collider = go.AddComponent<ModelCollider>();
+			collider.Model = model;
+			collider.Static = true;
+		}
+		else slot.Mesh = mesh;
 	}
 
-	/// <summary>Builds read cells, nearest first, until this frame's budget is spent.</summary>
+	/// <summary>Physics for land built only to be seen, now that someone may walk on it.</summary>
+	void AddCollision( Slot slot )
+	{
+		slot.HasCollision = true;
+		var mesh = slot.Mesh;
+		slot.Mesh = null;
+		if ( mesh is null || !slot.Land.IsValid() ) return;
+		try
+		{
+			var shape = TerrainBuilder.BuildCollision( mesh, $"fallout3/land/{World:x8}/{slot.X}_{slot.Y}_physics" );
+			var collider = slot.Land.AddComponent<ModelCollider>();
+			collider.Model = shape;
+			collider.Static = true;
+		}
+		catch ( Exception e )
+		{
+			Log.Warning( e, $"Couldn't give the land of {world.EditorId} {slot.X},{slot.Y} its physics" );
+		}
+	}
+
+	/// <summary>Builds what's read, nearest cells first, until this frame's budget is spent.</summary>
 	void Build( List<(int X, int Y)> focus )
 	{
 		var timer = Stopwatch.StartNew();
@@ -360,17 +447,37 @@ public sealed class WorldStreamer : Component
 		float budget = Time.Delta < 1f / 55f ? BudgetMs : Time.Delta > 1f / 30f ? MinBudgetMs : (BudgetMs + MinBudgetMs) * 0.5f;
 		bool Spent() => timer.Elapsed.TotalMilliseconds >= budget;
 
-		foreach ( var slot in slots.Values.Where( s => !s.Live ).OrderBy( s => Distance( s.X, s.Y, focus ) ).ToList() )
+		foreach ( var (slot, distance) in slots.Values.Where( s => !s.Live || !s.HasCollision )
+			.Select( s => (Slot: s, Distance: Distance( s.X, s.Y, focus )) ).OrderBy( s => s.Distance ).ToList() )
 		{
 			if ( Spent() ) return;
 
+			// Its land: built to be seen once read; given physics once it's where people are
+			if ( !slot.HasTerrain )
+			{
+				if ( slot.LandRead is not { IsCompleted: true } land ) continue;
+				slot.LandRead = null;
+				if ( !land.IsCompletedSuccessfully ) Log.Warning( land.Exception?.InnerException ?? land.Exception, $"Couldn't read the land of {world.EditorId} {slot.X},{slot.Y}" );
+				BuildTerrain( slot, land.IsCompletedSuccessfully ? land.Result : null, distance <= LoadRadius );
+				if ( Spent() ) return;
+			}
+			if ( !slot.HasCollision && distance <= LoadRadius )
+			{
+				AddCollision( slot );
+				if ( Spent() ) return;
+			}
+
+			if ( slot.Live || distance > LoadRadius + 1 ) continue;
+
 			// Read ahead: get its models loading, place nothing yet
-			if ( !slot.Building && Distance( slot.X, slot.Y, focus ) > LoadRadius )
+			if ( !slot.Building && distance > LoadRadius )
 			{
 				if ( !slot.Primed && slot.Read is { IsCompletedSuccessfully: true } ahead ) Prime( slot, ahead.Result );
 				continue;
 			}
 
+			// Objects go on land that can be stood on, so they settle and paths can be made over it
+			if ( !slot.HasCollision ) continue;
 			if ( !slot.Building && !Start( slot ) ) continue;
 
 			for ( int i = 0; i < slot.Pending.Count; )
@@ -400,8 +507,8 @@ public sealed class WorldStreamer : Component
 	}
 
 	/// <summary>
-	/// Once a cell's read is done: its land (unless already built), its water, its sounds and lights, and its models
-	/// queued to load. False while the read is still running.
+	/// Once a cell's objects are read: its sounds and lights, and its models queued to load. False while the read is
+	/// still running.
 	/// </summary>
 	bool Start( Slot slot )
 	{
@@ -417,10 +524,7 @@ public sealed class WorldStreamer : Component
 			data = new CellData();
 		}
 
-		var root = RootOf( slot );
-		if ( !slot.HasTerrain ) BuildTerrain( slot, data.Mesh );
-		WorldEnvironment.AddCellWater( root, world, data.Cell, slot.X, slot.Y, slot.MinHeight );
-
+		ObjectsOf( slot );
 		foreach ( var item in data.Objects ) Classify( slot, item );
 		return true;
 	}
@@ -434,11 +538,11 @@ public sealed class WorldStreamer : Component
 		if ( item.Base is CocMarkerHeading or XMarkerHeading ) return;
 		if ( host.Base( item.Base ) is not { } form ) return;
 
-		if ( form.Sound != 0 ) Placement.PlaceSound( form.Sound, item, slot.Root );
-		if ( Placement.ReadLight( host, item, form ) is { } light ) Placement.PlaceLight( light, false, slot.Root );
+		if ( form.Sound != 0 ) Placement.PlaceSound( form.Sound, item, slot.Objects );
+		if ( Placement.ReadLight( host, item, form ) is { } light ) Placement.PlaceLight( light, false, slot.Objects );
 
 		if ( string.IsNullOrWhiteSpace( form.Model ) || form.Model.Contains( "marker", StringComparison.OrdinalIgnoreCase ) ) return;
-		if ( form.Type == "PWAT" && Placement.PlaceWater( host, item, form, slot.Root ) ) return;
+		if ( form.Type == "PWAT" && Placement.PlaceWater( host, item, form, slot.Objects ) ) return;
 
 		// Trees are grown from their SpeedTree description; everything else is a mounted NIF
 		var placed = form.Type is "TREE" or "DOOR" ? null : host.PlacedModel( form.Model );
@@ -492,8 +596,8 @@ public sealed class WorldStreamer : Component
 		try
 		{
 			// A door's model is loaded by now, so placing it (which loads it again by path) costs nothing more
-			if ( pending.Door ) Placement.PlaceDoor( host, pending.Item, pending.Form, slot.Root );
-			else Placement.AttachItem( Placement.PlaceStatic( model, pending.Item, System.IO.Path.GetFileNameWithoutExtension( pending.Form.Model ), slot.Root,
+			if ( pending.Door ) Placement.PlaceDoor( host, pending.Item, pending.Form, slot.Objects );
+			else Placement.AttachItem( Placement.PlaceStatic( model, pending.Item, System.IO.Path.GetFileNameWithoutExtension( pending.Form.Model ), slot.Objects,
 				pending.Form.Type == "TREE" ? GameMount.PropKind.Static : host.PlacedModel( pending.Form.Model )?.Kind ?? GameMount.PropKind.Static ),
 				pending.Form, pending.Item.Base, pending.Item.Id );
 		}

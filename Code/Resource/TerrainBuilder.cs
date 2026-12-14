@@ -245,8 +245,11 @@ internal static class TerrainBuilder
 		return result;
 	}
 
-	/// <summary>Main thread only: the cell's model, local to its south-west corner.</summary>
-	public static Model Build( TerrainMesh mesh, string name )
+	/// <summary>
+	/// Main thread only: the cell's model, local to its south-west corner. Without <paramref name="collision"/> it's only
+	/// drawn: distant land nobody stands on skips the physics mesh, the costliest part (<see cref="BuildCollision"/>).
+	/// </summary>
+	public static Model Build( TerrainMesh mesh, string name, bool collision = true )
 	{
 		var builder = Model.Builder.WithName( name );
 
@@ -259,13 +262,25 @@ internal static class TerrainBuilder
 			builder.AddMesh( model );
 		}
 
+		if ( collision ) AddCollision( builder, mesh );
+		return builder.Create();
+	}
+
+	/// <summary>Main thread only: the land's physics alone, for land built to be seen that is now near enough to walk on.</summary>
+	public static Model BuildCollision( TerrainMesh mesh, string name )
+	{
+		var builder = Model.Builder.WithName( name );
+		AddCollision( builder, mesh );
+		return builder.Create();
+	}
+
+	static void AddCollision( ModelBuilder builder, TerrainMesh mesh )
+	{
 		// Collision indices name these surfaces in this order
 		foreach ( var surface in mesh.SurfaceNames )
 			builder.AddSurface( Surface.FindByName( surface ) ?? Surface.FindByName( "default" ) );
 		builder.AddCollisionMesh( mesh.Points, mesh.CollisionIndices, mesh.TriangleSurfaces );
 		builder.AddTraceMesh( mesh.Points, mesh.CollisionIndices );
-
-		return builder.Create();
 	}
 
 	/// <summary>Forgets cached land materials, whose textures belong to a mount that is shutting down.</summary>

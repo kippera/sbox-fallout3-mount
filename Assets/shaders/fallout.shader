@@ -152,7 +152,7 @@ float4 g_vFalloff < Default4( 1.0, 0.0, 1.0, 1.0 ); >;
 
 // Distant buildings give way, cell by cell, to the cells whose real buildings are there: the streamer publishes the
 // square of cells around the camera (origin x/y and cell size in engine units, w its side in cells; 0 for none) and
-// which of them are built, 16 cells to each of x, y and z
+// which of them are built, 16 cells to each of x, y, z and w
 float g_flLodClip < Default( 0.0 ); Range( 0.0, 1.0 ); >;
 float4 g_vFalloutLoadedArea < Attribute( "FalloutLoadedArea" ); Default4( 0.0, 0.0, 1.0, 0.0 ); >;
 float4 g_vFalloutLoadedMask < Attribute( "FalloutLoadedMask" ); Default4( 0.0, 0.0, 0.0, 0.0 ); >;
@@ -183,7 +183,7 @@ float4 g_vFxTint < Attribute( "FalloutTint" ); Default4( 1.0, 1.0, 1.0, 0.0 ); >
 		if ( cell.x >= 0 && cell.y >= 0 && cell.x < side && cell.y < side )
 		{
 			int bit = cell.y * side + cell.x;
-			float word = bit < 16 ? g_vFalloutLoadedMask.x : bit < 32 ? g_vFalloutLoadedMask.y : g_vFalloutLoadedMask.z;
+			float word = bit < 16 ? g_vFalloutLoadedMask.x : bit < 32 ? g_vFalloutLoadedMask.y : bit < 48 ? g_vFalloutLoadedMask.z : g_vFalloutLoadedMask.w;
 			if ( ( ( (uint)( word + 0.5 ) >> (uint)( bit % 16 ) ) & 1u ) != 0u ) discard;
 		}
 	}
