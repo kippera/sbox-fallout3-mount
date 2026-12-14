@@ -41,6 +41,33 @@ public sealed class FalloutGun : BaseCombatWeapon
 		if ( Player is { AmmoId: > 0 } player && PrimaryAmmoType is null ) PrimaryAmmoType = GameMount.Current?.AmmoType( player.AmmoId );
 	}
 
+	bool seeded;
+
+	/// <summary>Whoever carries the gun: the root its rounds are kept on.</summary>
+	GameObject Carrier => Inventory?.GameObject?.Root ?? Owner?.GameObject?.Root;
+
+	/// <summary>The first time it's taken, the gun brings its starting rounds into its carrier's pouch.</summary>
+	protected override void OnAdded( BaseInventoryComponent inventory )
+	{
+		base.OnAdded( inventory );
+		if ( seeded || Player is not { AmmoId: > 0 } player || inventory?.GameObject?.Root is not { } carrier ) return;
+		seeded = true;
+		FalloutAmmo.On( carrier ).Give( player.AmmoId, StartingAmmo );
+	}
+
+	// The gun's ammo type has no resource path for the engine to keep a reserve under, so the carrier's pouch keeps it
+	protected override int GetReserveAmmo( BaseAmmoResource ammoType )
+	{
+		if ( ammoType is null || ammoType != PrimaryAmmoType || Player is not { AmmoId: > 0 } player ) return base.GetReserveAmmo( ammoType );
+		return Carrier is { } carrier ? FalloutAmmo.On( carrier ).Count( player.AmmoId ) : 0;
+	}
+
+	protected override int TakeReserveAmmo( BaseAmmoResource ammoType, int amount )
+	{
+		if ( ammoType is null || ammoType != PrimaryAmmoType || Player is not { AmmoId: > 0 } player ) return base.TakeReserveAmmo( ammoType, amount );
+		return Carrier is { } carrier ? FalloutAmmo.On( carrier ).Take( player.AmmoId, amount ) : 0;
+	}
+
 	protected override void CreateViewModel()
 	{
 		if ( ViewModel.IsValid() || IsProxy || Holder is not PlayerController ) return;

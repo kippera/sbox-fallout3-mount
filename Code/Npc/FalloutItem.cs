@@ -39,13 +39,13 @@ public sealed class FalloutItem : Component, Component.IPressable
 			case ItemKind.Weapon:
 				{
 					if ( mount.WeaponPrefab( Record ) is not { } prefab || Inventory( user ) is not { } inventory ) return false;
-					if ( inventory.Pickup( prefab, -1 ) is null ) return false;
+					if ( inventory.Pickup( prefab, -1 ) is null ) { Log.Warning( $"Fallout 3 item: couldn't add {prefab}" ); return false; }
 					break;
 				}
 			case ItemKind.Ammo:
 				{
-					if ( mount.Ammo( Record ) is not { } ammo || mount.AmmoType( Record ) is not { } type || Inventory( user ) is not { } inventory ) return false;
-					if ( inventory.GiveAmmo( type, ammo.Amount ) <= 0 ) return false;
+					if ( mount.Ammo( Record ) is not { } ammo ) return false;
+					if ( FalloutAmmo.On( user ).Give( Record, ammo.Amount ) <= 0 ) return false;
 					sound = ammo.PickupSound;
 					break;
 				}
@@ -67,6 +67,38 @@ public sealed class FalloutItem : Component, Component.IPressable
 
 	static BaseInventoryComponent Inventory( GameObject user ) =>
 		user.GetComponentInChildren<BaseInventoryComponent>() ?? user.GetComponentInParent<BaseInventoryComponent>();
+}
+
+/// <summary>
+/// The rounds someone carries, per ammo record: the reserve the mount's guns reload from and ammo boxes top up. One
+/// pool per ammo, shared by every gun firing it.
+/// </summary>
+public sealed class FalloutAmmo : Component
+{
+	public const int MaxReserve = 999;
+
+	[Property] public Dictionary<uint, int> Rounds { get; set; } = new();
+
+	public static FalloutAmmo On( GameObject who ) => who.GetComponent<FalloutAmmo>() ?? who.AddComponent<FalloutAmmo>();
+
+	public int Count( uint ammo ) => Rounds.GetValueOrDefault( ammo );
+
+	/// <summary>Adds rounds, up to the cap; returns how many went in.</summary>
+	public int Give( uint ammo, int amount )
+	{
+		int now = Count( ammo );
+		int added = Math.Clamp( amount, 0, MaxReserve - now );
+		if ( added > 0 ) Rounds[ammo] = now + added;
+		return added;
+	}
+
+	/// <summary>Takes up to so many rounds; returns how many there were to take.</summary>
+	public int Take( uint ammo, int amount )
+	{
+		int taken = Math.Clamp( amount, 0, Count( ammo ) );
+		if ( taken > 0 ) Rounds[ammo] = Count( ammo ) - taken;
+		return taken;
+	}
 }
 
 /// <summary>Health given over time, the way some of the game's aid works: so much a second, for so long.</summary>

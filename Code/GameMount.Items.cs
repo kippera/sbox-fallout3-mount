@@ -46,8 +46,10 @@ public sealed partial class GameMount
 	internal string WeaponPrefab( uint weapon ) => weaponPrefabs.TryGetValue( weapon, out var path ) ? path : null;
 
 	/// <summary>
-	/// The reserve every gun firing this AMMO record shares, one per record, made when first asked for. Carry limits are
-	/// the game's own business (weight); here a generous cap.
+	/// The ammo type every gun firing this AMMO record shares, one per record, made when first asked for. The engine
+	/// keeps reserves by a resource's path, which one made here can't have, so the rounds themselves are kept in the
+	/// holder's <see cref="FalloutAmmo"/> and the guns draw from that. Carry limits are the game's business (weight);
+	/// here a generous cap.
 	/// </summary>
 	internal BaseAmmoResource AmmoType( uint ammo )
 	{
