@@ -327,11 +327,17 @@ public sealed partial class GameMount
 		if ( (covered & 0x10) == 0 ) Add( rightModel, rightSkin );
 
 		// Clothes that leave skin bare show theirs
+		// Clothes that leave skin bare show theirs, whichever race's skin the clothes were made over (a ghoul wearing
+		// clothes made on the human body shows ghoul skin, as the game swaps any skin for the wearer's)
 		Dictionary<string, string> bare = null;
-		if ( bodySkin != bodyTexture && CreatureLoader.TextureKey( bodyTexture ) is { } bodyKey )
+		if ( bodySkin != bodyTexture )
 		{
-			bare = new() { [bodyKey] = bodySkin };
-			if ( CreatureLoader.TextureKey( handTexture ) is { } handKey ) bare[handKey] = rightSkin;
+			bare = new();
+			foreach ( var (body, hand) in AllSkinTextures() )
+			{
+				if ( body is not null ) bare[body] = bodySkin;
+				if ( hand is not null ) bare[hand] = rightSkin;
+			}
 		}
 
 		// The head, its mouth and eyes (the eyes' texture from the NPC's EYES), its own head parts, and the hair in
@@ -380,6 +386,24 @@ public sealed partial class GameMount
 
 		return new HumanRecord( title, female, skeleton, height, parts, weapon?.Prefix, weaponModel,
 			HostileToPlayer( factions.File, factions.Record ), creatureStats, face, skins );
+	}
+
+	List<(string Body, string Hand)> skinTextures;
+
+	/// <summary>Every race's body and hand textures (both sexes), as texture keys: the skins clothes may be made over.</summary>
+	List<(string Body, string Hand)> AllSkinTextures()
+	{
+		if ( skinTextures is not null ) return skinTextures;
+		var list = new List<(string, string)>();
+		foreach ( var (_, (_, record)) in forms )
+		{
+			if ( record.Type != "RACE" ) continue;
+			var parts = RaceParts( record );
+			foreach ( bool female in new[] { false, true } )
+				list.Add( (CreatureLoader.TextureKey( parts.GetValueOrDefault( (true, female, 0) ).Item2 ),
+					CreatureLoader.TextureKey( parts.GetValueOrDefault( (true, female, 1) ).Item2 )) );
+		}
+		return skinTextures = list.Distinct().ToList();
 	}
 
 	/// <summary>The skeleton every person of a sex using a kind of weapon shares, with that weapon's animations baked in.</summary>
