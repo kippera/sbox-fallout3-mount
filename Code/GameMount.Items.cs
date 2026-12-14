@@ -17,6 +17,31 @@ public sealed partial class GameMount
 	readonly Dictionary<uint, string> weaponPrefabs = new();
 	readonly Dictionary<uint, BaseAmmoResource> ammoTypes = new();
 
+	/// <summary>
+	/// Every playable aid item and ammo box as a spawnable entity, under entities/items: the ones with a name and a
+	/// model in the archives.
+	/// </summary>
+	void AddItems( MountContext context )
+	{
+		var names = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
+		int added = 0;
+		foreach ( var (file, record) in forms.Values )
+		{
+			if ( record.Type is not ("ALCH" or "AMMO") || record.String( "FULL" ) is not { Length: > 0 } title ) continue;
+			if ( record.String( "MODL" ) is not { Length: > 0 } modl || PlacedModel( modl ) is not { } placed ) continue;
+			var slug = Slug( record.String( "EDID" ) ?? $"{record.FormId:x8}" );
+			if ( !names.Add( slug ) ) continue;
+
+			var kind = record.Type == "ALCH" ? FalloutItem.ItemKind.Aid : FalloutItem.ItemKind.Ammo;
+			var folder = kind == FalloutItem.ItemKind.Aid ? "aid" : "ammo";
+			var prefab = new ItemPrefab( title, kind, record.FormId, placed.Path );
+			prefab.Tags.Add( "item" );
+			context.Add( ResourceType.PrefabFile, $"entities/items/{folder}/{slug}.prefab", prefab );
+			added++;
+		}
+		Log.Info( $"Fallout 3 mount: {added} items" );
+	}
+
 	/// <summary>The spawnable weapon made from a WEAP record, if the mount made one.</summary>
 	internal string WeaponPrefab( uint weapon ) => weaponPrefabs.TryGetValue( weapon, out var path ) ? path : null;
 

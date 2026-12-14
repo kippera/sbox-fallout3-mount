@@ -122,6 +122,7 @@ public sealed partial class GameMount : BaseGameMount
 		OpenMasters();
 		AddCreatures( context );
 		AddWeapons( context );
+		AddItems( context );
 		AddCells( context );
 		AddTrees( context );
 		AddWorlds( context );
