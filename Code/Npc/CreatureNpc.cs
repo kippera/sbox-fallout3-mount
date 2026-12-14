@@ -81,6 +81,7 @@ public sealed class CreatureNpc : BaseCombatNpc
 		// Turning the navigation mesh on only starts an empty one; somebody has to build it
 		if ( Networking.IsHost && !Scene.NavMesh.IsEnabled )
 		{
+			CellNavigation.Configure( Scene.NavMesh );
 			Scene.NavMesh.IsEnabled = true;
 			_ = Scene.NavMesh.Generate( Scene.PhysicsWorld );
 		}
@@ -174,6 +175,8 @@ public sealed class CreatureNpc : BaseCombatNpc
 			release = null;
 		}
 
+		if ( Networking.IsHost ) OpenDoorsAhead();
+
 		if ( !Renderer.IsValid() || Renderer.UseAnimGraph ) return;
 
 		UpdateSounds();
@@ -192,6 +195,24 @@ public sealed class CreatureNpc : BaseCombatNpc
 		if ( string.IsNullOrEmpty( motion ) || Renderer.Sequence.Name == motion ) return;
 		Renderer.Sequence.Name = motion;
 		Renderer.Sequence.Looping = looping;
+	}
+
+	TimeSince sinceDoorCheck;
+
+	/// <summary>
+	/// Paths run through doorways (doors are left out of the navigation mesh), so a creature walking into a shut door
+	/// opens it, the way the game's actors do.
+	/// </summary>
+	void OpenDoorsAhead()
+	{
+		if ( sinceDoorCheck < 0.3f || !Animation.IsValid() ) return;
+		sinceDoorCheck = 0;
+		var velocity = Animation.MoveVelocity.WithZ( 0 );
+		if ( velocity.Length < 5f ) return;
+
+		var ahead = WorldPosition + velocity.Normal * 40f + Vector3.Up * 32f;
+		foreach ( var other in Scene.FindInPhysics( new Sphere( ahead, 36f ) ) )
+			if ( other.GetComponent<CellDoor>() is { } door && door.OpenFor() ) break;
 	}
 
 	protected override void OnDeath( IDamageable.DeathEvent death )

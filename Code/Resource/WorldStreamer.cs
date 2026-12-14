@@ -101,6 +101,7 @@ public sealed class WorldStreamer : Component
 		// otherwise mark every tile of the (empty) world for generation.
 		if ( Networking.IsHost )
 		{
+			CellNavigation.Configure( Scene.NavMesh );
 			Scene.NavMesh.DeferGeneration = true;
 			Scene.NavMesh.IsEnabled = true;
 			navigation = true;

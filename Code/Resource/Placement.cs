@@ -177,6 +177,9 @@ internal static class Placement
 		collider.Model = model;
 		collider.Static = true;
 
+		// Doors that open are left out of the navigation mesh: paths go through, and creatures open them as they come
+		if ( item.Destination is null ) go.Tags.Add( "nonav" );
+
 		if ( item.Destination is { } to )
 		{
 			door.LoadDoor = true;

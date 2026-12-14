@@ -77,6 +77,14 @@ public sealed class CellDoor : Component, Component.IPressable
 		return true;
 	}
 
+	/// <summary>Opens a shut door for something walking into it (a creature); load doors stay for the player.</summary>
+	public bool OpenFor()
+	{
+		if ( open || LoadDoor ) return false;
+		Swing( true );
+		return true;
+	}
+
 	/// <summary>Plays the door's Open or Close animation and sound; an open door is no obstacle.</summary>
 	void Swing( bool opening )
 	{

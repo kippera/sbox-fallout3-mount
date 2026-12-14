@@ -79,6 +79,7 @@ internal sealed class CellScene( CellEntry cell ) : SceneLoader<GameMount>
 
 		// Someone coming through a door into this cell arrives where that door says
 		new GameObject( true, "Arrival" ).AddComponent<CellArrival>().ScenePath = Path;
+		new GameObject( true, "Navigation" ).AddComponent<CellNavigation>();
 	}
 
 	/// <summary>
