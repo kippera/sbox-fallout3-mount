@@ -673,6 +673,9 @@ sealed class Nif
 		/// <summary>Drawn without lighting, at its texture's own brightness (fog and light-shaft cards, screens).</summary>
 		public bool Unlit { get; set; }
 
+		/// <summary>Bends what's behind it instead of being drawn (the game's refraction shader): left out here.</summary>
+		public bool Refraction { get; set; }
+
 		/// <summary>
 		/// Opacity by viewing angle, for unlit cards: from the start opacity when seen at the start angle's cosine to the
 		/// stop opacity at the stop angle's, so a shaft of light fades out when seen edge on.
@@ -682,6 +685,9 @@ sealed class Nif
 
 	// BSShaderPPLightingProperty flags; bit 6 on a no-lighting shader switches its fade by viewing angle on
 	const uint ShaderSpecular = 1u << 0, ShaderVertexAlpha = 1u << 3, ShaderFalloff = 1u << 6, ShaderEnvironment = 1u << 7;
+	// Refraction and fire refraction: the shape bends what's behind it (heat haze, an explosion's shock sphere) and
+	// is never drawn as a surface
+	const uint ShaderRefraction = 1u << 15, ShaderFireRefraction = 1u << 16;
 	const uint Shader2VertexColors = 1u << 5;
 
 	/// <summary>What a shape's properties say about how to draw it.</summary>
@@ -710,6 +716,7 @@ sealed class Nif
 						if ( Slot( 2 ) is { } glow && glow.EndsWith( "_g.dds", StringComparison.OrdinalIgnoreCase ) ) surface.Glow ??= glow;
 
 						surface.Specular = (flags & ShaderSpecular) != 0;
+						surface.Refraction |= (flags & (ShaderRefraction | ShaderFireRefraction)) != 0;
 						surface.VertexAlpha = (flags & ShaderVertexAlpha) != 0;
 						surface.VertexColors = (flags2 & Shader2VertexColors) != 0;
 						if ( (flags & ShaderEnvironment) != 0 && Slot( 4 ) is not null )
@@ -730,6 +737,7 @@ sealed class Nif
 						var texture = NullIfEmpty( r.SizedString() );
 						surface.Diffuse ??= texture;
 						surface.VertexAlpha = (noLightFlags & ShaderVertexAlpha) != 0;
+						surface.Refraction |= (noLightFlags & (ShaderRefraction | ShaderFireRefraction)) != 0;
 						surface.Unlit = true;
 						// The fade by viewing angle only applies when the shader asks for it; cards that don't often
 						// carry all-zero angles, which would hide them completely

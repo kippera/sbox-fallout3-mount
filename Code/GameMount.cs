@@ -250,6 +250,8 @@ public sealed partial class GameMount : BaseGameMount
 
 			effects.Beam = kind == 4;
 			effects.ProjectileModel = EffectModelPath( projectile.String( "MODL" ) );
+			float range = BitConverter.ToSingle( shot, 12 );
+			effects.ProjectileRange = float.IsFinite( range ) && range > 0 ? range * Scale : 0f;
 			effects.TracerChance = BitConverter.ToSingle( shot, 24 );
 			effects.ProjectileSound = projectileFile.Global( BitConverter.ToUInt32( shot, 40 ) );
 

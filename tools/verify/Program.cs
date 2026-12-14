@@ -1182,6 +1182,7 @@ static class Program
 			"effects\\impactballisticmetal01.nif", "effects\\impactballisticdirt01.nif", "effects\\impactenergybase01.nif",
 			"projectiles\\plasmaprojectile01.nif", "effects\\explosiongrenadefrag.nif", "\\mesmetronmuzzleflash01.nif",
 		};
+		if ( Environment.GetEnvironmentVariable( "EFFECT_EXAMPLES" ) is { Length: > 0 } chosen ) examples = chosen.Split( '|' );
 		var describe = effectType.GetMethod( "Describe", BF );
 		var sample = effectType.GetMethod( "Sample", BF );
 		foreach ( var end in examples )

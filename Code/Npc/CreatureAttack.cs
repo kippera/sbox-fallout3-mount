@@ -11,6 +11,9 @@ public sealed class WeaponEffects
 {
 	public uint FireSound { get; set; }
 	public string ProjectileModel { get; set; }
+
+	/// <summary>How far the projectile flies before it's gone (PROJ DATA range), in engine units; 0 when not given.</summary>
+	public float ProjectileRange { get; set; }
 	public bool Beam { get; set; }
 
 	/// <summary>The chance a bullet shows as a tracer. Shots that aren't bullets (no chance given) always show.</summary>
@@ -410,7 +413,9 @@ public sealed class CreatureShot : Component
 		shot.attacker = attacker;
 		shot.weapon = weapon;
 		shot.color = gun.Color;
-		shot.expires = MathF.Max( gun.MaxRange * 2f / MathF.Max( velocity.Length, 1f ), 1f );
+		// The projectile's own range when the game gives one (a missile flies far further than its launcher's AI range)
+		float reach = gun.Effects is { ProjectileRange: > 0 } e ? e.ProjectileRange : gun.MaxRange * 2f;
+		shot.expires = Math.Clamp( reach / MathF.Max( velocity.Length, 1f ), 1f, 30f );
 		shot.effects = gun.Effects;
 
 		// The game's projectile model (a plasma bolt, a missile), flying nose first and playing its own animation.

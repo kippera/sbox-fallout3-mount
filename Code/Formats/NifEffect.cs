@@ -219,7 +219,8 @@ sealed class NifEffect
 		if ( string.Equals( o.Name, "BeamEnd", StringComparison.OrdinalIgnoreCase ) ) BeamEnd = model.Translation;
 
 		ReadNodeControllers( nif, o.Controller, node );
-		if ( shape ) Shapes.Add( ReadLook( nif, o, block, index ) );
+		// Refraction shapes (heat haze, an explosion's shock sphere) bend the view in the game; drawn here they'd be solid
+		if ( shape && !nif.ReadSurface( o.Properties ).Refraction ) Shapes.Add( ReadLook( nif, o, block, index ) );
 
 		foreach ( int child in o.Children ) Visit( nif, child, index, model, depth + 1 );
 	}

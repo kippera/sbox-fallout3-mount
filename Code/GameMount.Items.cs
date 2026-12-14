@@ -34,7 +34,7 @@ public sealed partial class GameMount
 
 			var kind = record.Type == "ALCH" ? FalloutItem.ItemKind.Aid : FalloutItem.ItemKind.Ammo;
 			var folder = kind == FalloutItem.ItemKind.Aid ? "aid" : "ammo";
-			var prefab = new ItemPrefab( title, kind, record.FormId, placed.Path );
+			var prefab = new ItemPrefab( title, kind, record.FormId, placed.Path, placed.Kind == PropKind.Dynamic );
 			prefab.Tags.Add( "item" );
 			context.Add( ResourceType.PrefabFile, $"entities/items/{folder}/{slug}.prefab", prefab );
 			added++;

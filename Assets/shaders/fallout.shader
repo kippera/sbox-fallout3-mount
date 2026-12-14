@@ -216,7 +216,10 @@ float4 g_vFxTint < Attribute( "FalloutTint" ); Default4( 1.0, 1.0, 1.0, 0.0 ); >
 	m.AmbientOcclusion = 1;
 	m.TintMask = 1;
 #if ( FALLOUT_BLEND == 1 )
-	m.Opacity = texel.a;
+	// Glass: the game draws its reflection over the faint texture, so reflective parts show more, most of all at
+	// glancing angles, where glass reads as glass
+	float glancing = 1.0 - saturate( abs( dot( normal, normalize( -i.vPositionWithOffsetWs ) ) ) );
+	m.Opacity = saturate( texel.a + max( reflect, shine * 0.5 ) * ( 0.2 + 0.6 * glancing * glancing ) );
 #else
 	m.Opacity = 1;
 #endif

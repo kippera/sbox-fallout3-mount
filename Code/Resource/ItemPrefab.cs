@@ -4,7 +4,7 @@ namespace Fallout;
 /// An aid item or ammo box as a spawnable entity (tagged "item" for the spawn menu): the game's model, falling and
 /// settling like the game's clutter, and usable as it would be found in the world (<see cref="FalloutItem"/>).
 /// </summary>
-internal sealed class ItemPrefab( string title, FalloutItem.ItemKind kind, uint record, string model ) : ResourceLoader<GameMount>
+internal sealed class ItemPrefab( string title, FalloutItem.ItemKind kind, uint record, string model, bool convex ) : ResourceLoader<GameMount>
 {
 	protected override object Load()
 	{
@@ -19,12 +19,16 @@ internal sealed class ItemPrefab( string title, FalloutItem.ItemKind kind, uint 
 			if ( model is not null && Model.Load( model ) is { IsError: false } loaded )
 			{
 				go.AddComponent<ModelRenderer>().Model = loaded;
-				if ( loaded.Physics is { Parts.Count: > 0 } )
+				// Always a body, so it falls and the physics gun can take it: the game's own hulls when the model is one
+				// the game simulates, else a box around it (a still model's collision is an exact mesh, which can't move)
+				if ( convex && loaded.Physics is { Parts.Count: > 0 } ) go.AddComponent<ModelCollider>().Model = loaded;
+				else
 				{
-					go.AddComponent<ModelCollider>().Model = loaded;
-					go.AddComponent<Rigidbody>();
+					var box = go.AddComponent<BoxCollider>();
+					box.Center = loaded.Bounds.Center;
+					box.Scale = loaded.Bounds.Size.ComponentMax( 2f );
 				}
-				else go.AddComponent<BoxCollider>().Scale = loaded.Bounds.Size.ComponentMax( 4f );
+				go.AddComponent<Rigidbody>();
 			}
 
 			var item = go.AddComponent<FalloutItem>();

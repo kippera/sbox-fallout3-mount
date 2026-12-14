@@ -187,6 +187,8 @@ internal sealed class ModelLoader( string file, bool exact = false, int shape = 
 				place = bind;
 
 			var surface = nif.ReadSurface( o.Properties );
+			// Refraction shapes bend the view in the game (heat haze, shock spheres); never drawn as surfaces
+			if ( surface.Refraction ) continue;
 			// An effect shape whose opacity is animated gets it from its renderer, so its material starts fully opaque,
 			// and if it's also alpha-tested it stays blended so the opacity can show
 			if ( shape >= 0 )
