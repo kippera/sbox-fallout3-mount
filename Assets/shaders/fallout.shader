@@ -147,6 +147,8 @@ float g_flEnvironment < Default( 0.0 ); Range( 0.0, 4.0 ); >;
 // The game's own cube map for environment-mapped glass, added over what's behind it as the game does
 TextureCube g_tEnvCube < Attribute( "EnvCube" ); SrgbRead( true ); >;
 float g_flEnvCube < Default( 0.0 ); Range( 0.0, 1.0 ); >;
+// The sky's colour, set by the world's time of day: what glass reflects
+float3 g_vFalloutSky < Attribute( "FalloutSky" ); Default3( 0.55, 0.6, 0.65 ); >;
 float g_flVertexColors < Default( 0.0 ); Range( 0.0, 1.0 ); >;
 float g_flAlpha < Default( 1.0 ); Range( 0.0, 1.0 ); >;
 float g_flVertexAlpha < Default( 0.0 ); Range( 0.0, 1.0 ); >;
@@ -292,10 +294,11 @@ float4 g_vFxTint < Attribute( "FalloutTint" ); Default4( 1.0, 1.0, 1.0, 0.0 ); >
 	// glancing angles, where glass reads as glass
 	float3 toEye = normalize( -i.vPositionWithOffsetWs );
 	float glancing = 1.0 - saturate( abs( dot( normal, toEye ) ) );
-	// The game's cube-map reflection, added on top: glass shows its reflection over a dark cab as much as over the sky
-	float3 envColour = 0;
-	if ( g_flEnvCube > 0.5 )
-		envColour = g_tEnvCube.SampleLevel( g_sSurface, reflect( -toEye, normal ), 0 ).rgb * envAmount * ( 0.5 + 0.5 * glancing );
+	// Glass reflects the sky, added on top as the game adds its cube map: a bottle or window shows over a dark table or
+	// cab as well as against the sky. Any glass a little (more at a glancing angle, as glass does), the parts the game
+	// marks reflective more
+	float schlick = 0.04 + 0.96 * pow( glancing, 5.0 );
+	float3 envColour = g_vFalloutSky * saturate( schlick + envAmount * ( 0.35 + 0.4 * glancing ) );
 	float envLight = dot( envColour, float3( 0.3, 0.5, 0.2 ) );
 	m.Opacity = saturate( texel.a + max( envAmount, shine * 0.5 ) * ( 0.2 + 0.6 * glancing * glancing ) + envLight );
 #else

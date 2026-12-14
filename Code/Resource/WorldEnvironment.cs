@@ -126,6 +126,9 @@ public sealed class WorldEnvironment : Component
 		sun.WorldRotation = Rotation.LookAt( w.SunDirection );
 		sun.LightColor = Linear( w.Sunlight ) * SunIntensity;
 		ambient.Color = Linear( w.Ambient ) * AmbientIntensity;
+		// What glass reflects: the sky's colour where it meets the horizon (the shader, for see-through surfaces)
+		var reflected = Linear( Color.Lerp( w.Horizon, w.SkyUpper, 0.4f ) );
+		Scene.RenderAttributes.Set( "FalloutSky", new Vector3( reflected.r, reflected.g, reflected.b ) );
 
 		if ( fog.IsValid() )
 		{
