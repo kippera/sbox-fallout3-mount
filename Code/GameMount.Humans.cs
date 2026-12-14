@@ -243,8 +243,17 @@ public sealed partial class GameMount
 		var title = baseData.Record.String( "FULL" );
 		if ( string.IsNullOrWhiteSpace( title ) ) return null;
 
+		// A record whose model is the editor's creature marker means its template's (some say so without the template
+		// flag that should): along the templates to a real skeleton, else the human one
 		var skeleton = MeshFile( modelFrom.Record.String( "MODL" ) );
-		if ( skeleton is null || !files.ContainsKey( skeleton ) ) return null;
+		for ( var link = modelFrom; skeleton is not null && skeleton.Contains( "marker" ) && link.Record.Field( "TPLT" ) is { Length: >= 4 } tplt; )
+		{
+			if ( Leveled( Form( link.File, BinaryPrimitives.ReadUInt32LittleEndian( tplt ) ), seed ) is not { Record.Type: "NPC_" } next || next.Record == link.Record ) break;
+			link = next;
+			skeleton = MeshFile( link.Record.String( "MODL" ) );
+		}
+		if ( skeleton is null || skeleton.Contains( "marker" ) ) skeleton = "meshes\\characters\\_male\\skeleton.nif";
+		if ( !files.ContainsKey( skeleton ) ) return null;
 
 		bool female = traits.Record.Field( "ACBS" ) is { Length: >= 4 } traitFlags && (BinaryPrimitives.ReadUInt32LittleEndian( traitFlags ) & 0x1) != 0;
 		if ( traits.Record.Field( "RNAM" ) is not { Length: >= 4 } rnam || Form( traits.File, BinaryPrimitives.ReadUInt32LittleEndian( rnam ) ) is not { Record.Type: "RACE" } race ) return null;

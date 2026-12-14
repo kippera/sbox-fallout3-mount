@@ -1599,6 +1599,7 @@ static class Program
 					if ( depth > 64 || (!node && !shape) ) return;
 					var args = new object[] { block, 0, 0 };
 					var o = nifType.GetMethod( "ReadObject" ).Invoke( gun, args );
+					if ( string.Equals( (string)M( o, "Name" ), "Backpack", StringComparison.OrdinalIgnoreCase ) ) return;
 					var local = M( o, "Local" );
 					var lt = depth == 0 ? new double[3] : Vec( M( local, "Translation" ) ); var lr = depth == 0 ? new double[,] { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } } : MatOf( M( local, "Rotation" ) );
 					var wt = App( pr, lt ); wt = new[] { wt[0] + pt[0], wt[1] + pt[1], wt[2] + pt[2] };

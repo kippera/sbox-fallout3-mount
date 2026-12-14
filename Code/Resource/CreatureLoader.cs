@@ -310,6 +310,9 @@ internal sealed class CreatureLoader( string skeleton, string[] parts, float siz
 					for ( int b = 0; b < bones.Count; b++ )
 					{
 						if ( !idle.Tracks.TryGetValue( bones[b].Name, out var track ) ) continue;
+						// The weapon bone stays where the skeleton holds it, in the hand: an unarmed idle carries it
+						// elsewhere, and a held pose that doesn't move it left the gun at the waist below the hands
+						if ( string.Equals( bones[b].Name, "Weapon", StringComparison.OrdinalIgnoreCase ) ) continue;
 						var (position, rotation) = track.Sample( idle.Start );
 						if ( position is { } p )
 						{
@@ -356,7 +359,11 @@ internal sealed class CreatureLoader( string skeleton, string[] parts, float siz
 			var overlaid = new bool[bones.Count];
 			if ( overlay is not null )
 				for ( int b = 0; b < bones.Count; b++ )
+				{
 					if ( !LowerBody( bones[b].Name ) && overlay.Tracks.TryGetValue( bones[b].Name, out var upper ) ) { tracks[b] = upper; overlaid[b] = true; }
+					// The weapon bone follows the held pose or stays in the hand, never the walk's (which carries it low)
+					else if ( string.Equals( bones[b].Name, "Weapon", StringComparison.OrdinalIgnoreCase ) ) tracks[b] = null;
+				}
 			float overlayLength = overlay is null ? 0f : MathF.Max( overlay.Stop - overlay.Start, 0.001f );
 
 			var grounded = GroundedRoot( sequence, bones );
