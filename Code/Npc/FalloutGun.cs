@@ -118,8 +118,9 @@ public sealed class FalloutGun : BaseCombatWeapon
 		var parent = holder.GetBoneObject( HoldBone ) ?? GameObject;
 		var go = new GameObject( parent, true, "Fallout world model" );
 		go.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
-		// The game's guns point along +Y and its melee weapons up along +Z; a hand holds a weapon pointing along its +X
-		go.LocalTransform = new global::Transform( Vector3.Zero, Kind == WeaponKind.Gun ? Rotation.FromYaw( -90f ) : Rotation.FromPitch( 90f ) );
+		// The game's guns point along +X with their top up +Y (the hunting rifle's muzzle node at 61, 7, 0): a roll brings
+		// +Y up to +Z for a hand that holds along +X. Its melee weapons stand up along +Z: a pitch lays them forward
+		go.LocalTransform = new global::Transform( Vector3.Zero, Kind == WeaponKind.Gun ? Rotation.FromRoll( 90f ) : Rotation.FromPitch( 90f ) );
 		go.AddComponent<ModelRenderer>().Model = model;
 		WorldModel = go;
 	}
