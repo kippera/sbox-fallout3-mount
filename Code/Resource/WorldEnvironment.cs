@@ -169,24 +169,26 @@ public sealed class WorldEnvironment : Component
 	void ApplyGrade( ImageGrade grade )
 	{
 		if ( !grade.IsSet ) grade = ImageGrade.None;
-		if ( adjust.IsValid() )
-		{
-			adjust.Blend = 1f;
-			adjust.Saturation = grade.Saturation;
-			adjust.Contrast = grade.Contrast;
-			adjust.Brightness = grade.Brightness;
-		}
-		if ( grading.IsValid() )
-		{
-			var tint = grade.Tint;
-			float luminance = MathF.Max( 0.2126f * tint.r + 0.7152f * tint.g + 0.0722f * tint.b, 0.05f );
-			float Scale( float channel ) => Math.Clamp( 1f + grade.TintAmount * (channel / luminance - 1f), 0f, 2f );
-			Curve Line( float top ) => new Curve( new Curve.Frame( 0f, 0f ), new Curve.Frame( 1f, top ) );
-			grading.BlendFactor = 1f;
-			grading.RedCurve = Line( Scale( tint.r ) );
-			grading.GreenCurve = Line( Scale( tint.g ) );
-			grading.BlueCurve = Line( Scale( tint.b ) );
-		}
+		// Everything goes through the colour grading curves: the Sandbox keeps a colour adjustments effect of its own at
+		// the highest priority, which overrode one of ours, leaving the scene at full saturation
+		if ( adjust.IsValid() ) adjust.Enabled = false;
+		if ( !grading.IsValid() ) return;
+
+		var tint = grade.Tint;
+		float luminance = MathF.Max( 0.2126f * tint.r + 0.7152f * tint.g + 0.0722f * tint.b, 0.05f );
+		float Scale( float channel ) => Math.Clamp( 1f + grade.TintAmount * (channel / luminance - 1f), 0f, 2f );
+		Curve Line( float bottom, float top ) => new Curve( new Curve.Frame( 0f, bottom ), new Curve.Frame( 1f, top ) );
+
+		grading.BlendFactor = 1f;
+		grading.RedCurve = Line( 0f, Scale( tint.r ) );
+		grading.GreenCurve = Line( 0f, Scale( tint.g ) );
+		grading.BlueCurve = Line( 0f, Scale( tint.b ) );
+		// Saturation as a scale on the colour's own
+		grading.SaturationCurve = Line( 0f, Math.Clamp( grade.Saturation, 0f, 2f ) );
+		// Contrast about middle grey, then brightness
+		float low = Math.Clamp( (0.5f - 0.5f * grade.Contrast) * grade.Brightness, 0f, 1f );
+		float high = Math.Clamp( (0.5f + 0.5f * grade.Contrast) * grade.Brightness, 0f, 2f );
+		grading.ValueCurve = Line( low, high );
 	}
 
 	/// <summary>
