@@ -140,8 +140,10 @@ public sealed class WorldLod : Component
 			}
 			return;
 		}
-		blocks.Add( (x, y, go) );
-		go.Enabled = !AnyLoaded( Streamer(), x, y );
+
+		// Drawn everywhere except over cells whose real buildings are there (the shader, from what the streamer
+		// publishes): they give way cell by cell, not a whole 4x4 block the moment one of its cells is built
+		foreach ( var material in model.Materials ) material.Set( "g_flLodClip", 1f );
 	}
 
 	protected override void OnUpdate()

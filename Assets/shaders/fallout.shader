@@ -150,6 +150,13 @@ float g_flVertexAlpha < Default( 0.0 ); Range( 0.0, 1.0 ); >;
 float g_flUnlit < Default( 0.0 ); Range( 0.0, 1.0 ); >;
 float4 g_vFalloff < Default4( 1.0, 0.0, 1.0, 1.0 ); >;
 
+// Distant buildings give way, cell by cell, to the cells whose real buildings are there: the streamer publishes the
+// square of cells around the camera (origin x/y and cell size in engine units, w its side in cells; 0 for none) and
+// which of them are built, 16 cells to each of x, y and z
+float g_flLodClip < Default( 0.0 ); Range( 0.0, 1.0 ); >;
+float4 g_vFalloutLoadedArea < Attribute( "FalloutLoadedArea" ); Default4( 0.0, 0.0, 1.0, 0.0 ); >;
+float4 g_vFalloutLoadedMask < Attribute( "FalloutLoadedMask" ); Default4( 0.0, 0.0, 0.0, 0.0 ); >;
+
 #if ( FALLOUT_BLEND == 5 )
 Texture2D g_tFrameBufferCopyTexture < Attribute( "FrameBufferCopyTexture" ); SrgbRead( false ); >;
 float4 g_vFrameBufferCopyRectangle < Attribute( "FrameBufferCopyRectangle" ); Default4( 0.0, 0.0, 1.0, 1.0 ); >;
@@ -168,6 +175,19 @@ float4 g_vFxTint < Attribute( "FalloutTint" ); Default4( 1.0, 1.0, 1.0, 0.0 ); >
 
 [shader( "pixel" )] float4 MainPs( PixelInput i ) : SV_Target0
 {
+	if ( g_flLodClip > 0.5 && g_vFalloutLoadedArea.w > 0.5 )
+	{
+		float3 world = i.vPositionWithOffsetWs + g_vHighPrecisionLightingOffsetWs.xyz;
+		int2 cell = int2( floor( ( world.xy - g_vFalloutLoadedArea.xy ) / g_vFalloutLoadedArea.z ) );
+		int side = (int)( g_vFalloutLoadedArea.w + 0.5 );
+		if ( cell.x >= 0 && cell.y >= 0 && cell.x < side && cell.y < side )
+		{
+			int bit = cell.y * side + cell.x;
+			float word = bit < 16 ? g_vFalloutLoadedMask.x : bit < 32 ? g_vFalloutLoadedMask.y : g_vFalloutLoadedMask.z;
+			if ( ( ( (uint)( word + 0.5 ) >> (uint)( bit % 16 ) ) & 1u ) != 0u ) discard;
+		}
+	}
+
 	// The texture's placement as Gamebryo's "Max" method has it: stretched and turned about its centre, then moved
 	float2 d = ( i.vTextureCoords.xy - g_vFxUvRot.yz ) * g_vFxUv.xy;
 	float c = cos( g_vFxUvRot.x ), s = sin( g_vFxUvRot.x );

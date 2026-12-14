@@ -91,7 +91,7 @@ public sealed class WorldStreamer : Component
 	bool navigation;
 
 	/// <summary>Whether a cell is fully built: its land, water and every object.</summary>
-	public bool IsLoaded( int x, int y ) => slots.TryGetValue( (x, y), out var slot ) && slot.Live;
+	public bool IsLoaded( int x, int y ) => slots.TryGetValue( (x, y), out var slot ) && slot.Live && !slot.Parked;
 
 	protected override void OnStart()
 	{
@@ -139,6 +139,28 @@ public sealed class WorldStreamer : Component
 		GroundFirst( focus );
 		Queue( focus );
 		Build( focus );
+		PublishLoaded( focus[0] );
+	}
+
+	/// <summary>
+	/// Tells the shaders which cells around the first focus are built (a square of 2 x LoadRadius + 1 cells, up to 7
+	/// across), so distant buildings give way cell by cell to the real ones instead of a whole 4x4 block at once.
+	/// </summary>
+	void PublishLoaded( (int X, int Y) centre )
+	{
+		int side = Math.Min( 2 * LoadRadius + 1, 7 );
+		int half = side / 2;
+		var words = new float[3];
+		for ( int dy = 0; dy < side; dy++ )
+			for ( int dx = 0; dx < side; dx++ )
+			{
+				if ( !IsLoaded( centre.X - half + dx, centre.Y - half + dy ) ) continue;
+				int bit = dy * side + dx;
+				words[bit / 16] += 1 << (bit % 16);
+			}
+		float cell = CellSize * GameMount.Scale;
+		Scene.RenderAttributes.Set( "FalloutLoadedArea", new Vector4( (centre.X - half) * cell, (centre.Y - half) * cell, cell, side ) );
+		Scene.RenderAttributes.Set( "FalloutLoadedMask", new Vector4( words[0], words[1], words[2], 0 ) );
 	}
 
 	protected override void OnDestroy()
