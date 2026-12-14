@@ -1201,7 +1201,9 @@ public sealed partial class GameMount : BaseGameMount
 		int source = surface.BlendSource, destination = surface.BlendDestination;
 		if ( (source == DestinationColour && destination == Zero) || (source == Zero && destination == SourceColour) ) return 3;
 		if ( destination == One ) return 2;
-		if ( surface.AlphaTest ) return 0;
+		// Alpha-tested and blended: solid with a cut-off for lit things (foliage, fences), where blending showed black
+		// edges; but the game's unlit cards (smoke wisps, glows) are soft, so they blend with the test on top
+		if ( surface.AlphaTest && !(surface.Unlit && !(source == One && destination == Zero)) ) return 0;
 
 		// Untextured unlit cards are the game's painted darkness (black fading to clear over doorways and corners).
 		// Multiplying gives the same darkening without needing to be sorted, so they can't flicker.

@@ -26,7 +26,8 @@ public sealed class WorldEnvironment : Component
 	[Property] public float AmbientIntensity { get; set; } = 1f;
 
 	/// <summary>The game's colours are stored as seen (gamma); lights take linear values.</summary>
-	static Color Linear( Color c ) => new( MathF.Pow( c.r, 2.2f ), MathF.Pow( c.g, 2.2f ), MathF.Pow( c.b, 2.2f ) );
+	/// <summary>The game's colours are gamma-encoded; light colours here are linear.</summary>
+	internal static Color Linear( Color c ) => new( MathF.Pow( c.r, 2.2f ), MathF.Pow( c.g, 2.2f ), MathF.Pow( c.b, 2.2f ) );
 
 	TimeUntil nextCameraCheck;
 

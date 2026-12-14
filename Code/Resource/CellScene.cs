@@ -132,7 +132,9 @@ internal sealed class CellScene( CellEntry cell ) : SceneLoader<GameMount>
 		if ( lighting is not { Length: >= 12 } ) return;
 
 		var ambient = new Color( lighting[0] / 255f, lighting[1] / 255f, lighting[2] / 255f );
-		new GameObject( true, "Ambient" ).AddComponent<AmbientLight>().Color = ambient;
+		// The game's colours are gamma-encoded, light colours here are linear: taken as they are, a dim interior's ambient
+		// came out several times too bright
+		new GameObject( true, "Ambient" ).AddComponent<AmbientLight>().Color = WorldEnvironment.Linear( ambient );
 
 		AddFog( lighting );
 
@@ -148,7 +150,7 @@ internal sealed class CellScene( CellEntry cell ) : SceneLoader<GameMount>
 			fill.WorldRotation = Rotation.From( Math.Clamp( 90 - x, 10, 89 ), -z, 0 );
 		}
 		var light = fill.AddComponent<DirectionalLight>();
-		light.LightColor = directional * Math.Clamp( fade, 0f, 2f );
+		light.LightColor = WorldEnvironment.Linear( directional ) * Math.Clamp( fade, 0f, 2f );
 		light.Shadows = false;
 		light.FogMode = Light.FogInfluence.Disabled;
 	}

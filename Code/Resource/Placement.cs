@@ -224,7 +224,8 @@ internal static class Placement
 		float radius = MathF.Max( 1f, BinaryPrimitives.ReadUInt32LittleEndian( data.AsSpan( 4 ) ) + item.RadiusDelta );
 		// FNAM fade is the light's brightness multiplier (1 to 5); alpha is left at 1
 		float fade = form.Fade / 255f;
-		var colour = new Color( data[8] * fade, data[9] * fade, data[10] * fade );
+		// The colour is gamma-encoded and lights here are linear: convert the colour, then apply the brightness
+		var colour = WorldEnvironment.Linear( new Color( data[8] / 255f, data[9] / 255f, data[10] / 255f ) ) * (form.Fade);
 		float cone = data.Length >= 24 ? BinaryPrimitives.ReadSingleLittleEndian( data.AsSpan( 20 ) ) : 90f;
 		bool hasModel = !string.IsNullOrWhiteSpace( form.Model );
 		if ( data[8] + data[9] + data[10] <= 0 ) return null;

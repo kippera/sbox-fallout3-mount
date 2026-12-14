@@ -525,7 +525,7 @@ sealed class NifEffect
 			var surface = shape.Surface;
 			s.Append( $"  look '{shape.Name}' on {shape.Node}: {surface.Diffuse} alpha {F( shape.BaseAlpha )} emissive {V( shape.BaseEmissive )} x {F( shape.BaseMultiplier )}" +
 				$" tint {V( surface.EmissiveTint )} falloff ({F( surface.Falloff.x )}, {F( surface.Falloff.y )}, {F( surface.Falloff.z )}, {F( surface.Falloff.w )})" +
-				$" vertex colours {surface.VertexColors} blend {surface.BlendSource}/{surface.BlendDestination}{(surface.AlphaBlend ? "" : " off")}" );
+				$" vertex colours {surface.VertexColors} blend {surface.BlendSource}/{surface.BlendDestination}{(surface.AlphaBlend ? "" : " off")} vertex alpha {surface.VertexAlpha} unlit {surface.Unlit} test {surface.AlphaTest}" );
 			if ( shape.Translate != Vector2.Zero || shape.Scale != Vector2.One || shape.Rotation != 0f )
 				s.Append( $" uv base {V( shape.Translate )} x {V( shape.Scale )} turn {F( shape.Rotation )}" );
 			foreach ( var c in shape.Uv ) s.Append( $"; {Operations[c.Operation]} {Keys( c.Keys )} {Timing( c.Time )}" );
