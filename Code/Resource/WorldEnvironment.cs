@@ -13,8 +13,14 @@ public sealed class WorldEnvironment : Component
 	/// <summary>The WRLD's global form id.</summary>
 	[Property] public uint World { get; set; }
 
-	/// <summary>The time of day the weather is shown at, in hours.</summary>
+	/// <summary>The time of day, in hours; it runs on as the game's clock does.</summary>
 	[Property] public float Hour { get; set; } = 10f;
+
+	/// <summary>Game time to real time, as the game's own timescale: 30, a day in 48 minutes. 0 stops the clock.</summary>
+	[Property] public float TimeScale { get; set; } = 30f;
+
+	/// <summary>How long, in seconds, the sky and light take to change over to another region's weather.</summary>
+	[Property] public float WeatherFade { get; set; } = 8f;
 
 	/// <summary>How far every camera sees, in inches.</summary>
 	[Property] public float FarClip { get; set; } = 150000f;
@@ -29,20 +35,39 @@ public sealed class WorldEnvironment : Component
 	/// <summary>The game's colours are gamma-encoded; light colours here are linear.</summary>
 	internal static Color Linear( Color c ) => new( MathF.Pow( c.r, 2.2f ), MathF.Pow( c.g, 2.2f ), MathF.Pow( c.b, 2.2f ) );
 
-	TimeUntil nextCameraCheck;
+	TimeUntil nextCameraCheck, nextRefresh, nextSky;
+	GameMount host;
+	WorldEntry world;
+	DirectionalLight sun;
+	AmbientLight ambient;
+	Fog fog;
+	SkyBox2D sky;
+	Material skyMaterial;
+	Texture skyTexture;
+	ColorAdjustments adjust;
+	ColorGrading grading;
+	uint weather;
+	WeatherState shown;
+	WeatherState? fadingFrom;
+	TimeSince sinceWeatherChange;
 
 	protected override void OnStart()
 	{
 		RaiseFarClip();
-		if ( GameMount.Current is not { } host || host.World( World ) is not { } world ) return;
+		host = GameMount.Current;
+		world = host?.World( World );
+		if ( world is null ) return;
 
-		var weather = Weather.Evaluate( host, world, Hour );
-		if ( weather is { } w )
+		weather = RegionWeather();
+		if ( Weather.Evaluate( host, world, Hour, weather ) is { } w )
 		{
+			shown = w;
 			AddSun( w );
-			Child( "Ambient" ).AddComponent<AmbientLight>().Color = Linear( w.Ambient ) * AmbientIntensity;
+			ambient = Child( "Ambient" ).AddComponent<AmbientLight>();
 			AddFog( w );
 			AddSky( w );
+			AddGrade();
+			Apply( w, repaintSky: false );
 		}
 
 		Child( "LOD" ).AddComponent<WorldLod>().World = World;
@@ -50,9 +75,118 @@ public sealed class WorldEnvironment : Component
 
 	protected override void OnUpdate()
 	{
-		if ( !nextCameraCheck ) return;
-		nextCameraCheck = 0.5f;
-		RaiseFarClip();
+		if ( nextCameraCheck )
+		{
+			nextCameraCheck = 0.5f;
+			RaiseFarClip();
+		}
+		if ( world is null || sun is null ) return;
+
+		// The game's clock
+		Hour = ((Hour + Time.Delta * TimeScale / 3600f) % 24f + 24f) % 24f;
+		if ( !nextRefresh ) return;
+		nextRefresh = 0.25f;
+
+		// The weather of the region the camera is in; another region's fades in
+		var here = RegionWeather();
+		if ( here != weather )
+		{
+			fadingFrom = shown;
+			weather = here;
+			sinceWeatherChange = 0;
+		}
+
+		if ( Weather.Evaluate( host, world, Hour, weather ) is not { } target ) return;
+		var state = fadingFrom is { } from && sinceWeatherChange < WeatherFade ? Weather.Blend( from, target, sinceWeatherChange / WeatherFade ) : target;
+		if ( sinceWeatherChange >= WeatherFade ) fadingFrom = null;
+
+		bool repaint = nextSky;
+		if ( repaint ) nextSky = 3f;
+		Apply( state, repaint );
+	}
+
+	/// <summary>The weather region the camera stands in (this world's, else its parent's), or 0 for the climate's own.</summary>
+	uint RegionWeather()
+	{
+		var at = (Scene.Camera?.WorldPosition ?? WorldPosition) / GameMount.Scale;
+		var place = new Vector2( at.x, at.y );
+		uint found = host.WeatherAt( World, place );
+		if ( found == 0 && world.Parent != 0 ) found = host.WeatherAt( world.Parent, place );
+		return found;
+	}
+
+	/// <summary>Puts a weather state on the sun, the ambient light, the fog, the grade and (now and then) the painted sky.</summary>
+	void Apply( WeatherState w, bool repaintSky )
+	{
+		shown = w;
+		sun.WorldRotation = Rotation.LookAt( w.SunDirection );
+		sun.LightColor = Linear( w.Sunlight ) * SunIntensity;
+		ambient.Color = Linear( w.Ambient ) * AmbientIntensity;
+
+		if ( fog.IsValid() )
+		{
+			float near = w.FogNear * GameMount.Scale;
+			float far = MathF.Min( w.FogFar * GameMount.Scale, FarClip );
+			if ( far > near && far > 0 )
+			{
+				fog.DistanceRange = new Vector2( MathF.Max( 0f, near ), far );
+				fog.FalloffExponent = FogCurve( w.FogPower );
+			}
+			fog.Color = w.Fog;
+		}
+
+		ApplyGrade( w.Grade );
+
+		if ( !repaintSky || skyMaterial is null ) return;
+		try
+		{
+			var painted = SkyCubemap.Create( w );
+			skyMaterial.Set( "g_tSkyTexture", painted );
+			skyTexture?.Dispose();
+			skyTexture = painted;
+		}
+		catch ( Exception e )
+		{
+			Log.Warning( e, "Couldn't paint the sky" );
+		}
+	}
+
+	/// <summary>
+	/// The weather's image space as a post-process volume of its own (under any the player sets): saturation,
+	/// contrast and brightness as they are, and the tint as a scale on each channel that keeps the brightness.
+	/// </summary>
+	void AddGrade()
+	{
+		var volumeObject = Child( "Image space" );
+		var volume = volumeObject.AddComponent<PostProcessVolume>();
+		volume.SceneVolume = new Sandbox.Volumes.SceneVolume { Type = Sandbox.Volumes.SceneVolume.VolumeTypes.Infinite };
+		volume.Priority = 0;
+
+		adjust = new GameObject( volumeObject, true, "Colour adjustments" ).AddComponent<ColorAdjustments>();
+		grading = new GameObject( volumeObject, true, "Colour grading" ).AddComponent<ColorGrading>();
+	}
+
+	void ApplyGrade( ImageGrade grade )
+	{
+		if ( !grade.IsSet ) grade = ImageGrade.None;
+		if ( adjust.IsValid() )
+		{
+			adjust.Blend = 1f;
+			adjust.Saturation = grade.Saturation;
+			adjust.Contrast = grade.Contrast;
+			adjust.Brightness = grade.Brightness;
+		}
+		if ( grading.IsValid() )
+		{
+			var tint = grade.Tint;
+			float luminance = MathF.Max( 0.2126f * tint.r + 0.7152f * tint.g + 0.0722f * tint.b, 0.05f );
+			float Scale( float channel ) => Math.Clamp( 1f + grade.TintAmount * (channel / luminance - 1f), 0f, 2f );
+			Curve Line( float top ) => new Curve( new Curve.Frame( 0f, 0f ), new Curve.Frame( 1f, top ) );
+			grading.BlendFactor = 1f;
+			grading.RedCurve = Line( Scale( tint.r ) );
+			grading.GreenCurve = Line( Scale( tint.g ) );
+			grading.BlueCurve = Line( Scale( tint.b ) );
+		}
 	}
 
 	/// <summary>
@@ -85,7 +219,7 @@ public sealed class WorldEnvironment : Component
 		var go = Child( "Sun" );
 		go.WorldRotation = Rotation.LookAt( w.SunDirection );
 
-		var sun = go.AddComponent<DirectionalLight>();
+		sun = go.AddComponent<DirectionalLight>();
 		sun.LightColor = Linear( w.Sunlight ) * SunIntensity;
 		sun.Shadows = true;
 		sun.ShadowCascadeCount = 4;
@@ -102,7 +236,7 @@ public sealed class WorldEnvironment : Component
 		float far = MathF.Min( w.FogFar * GameMount.Scale, FarClip );
 		if ( !(far > near && far > 0) ) return;
 
-		var fog = Child( "Fog" ).AddComponent<Fog>();
+		fog = Child( "Fog" ).AddComponent<Fog>();
 		fog.FogEnabled = true;
 		fog.DistanceEnabled = true;
 		fog.Mode = Sandbox.Rendering.FogMode.Distance;
@@ -126,7 +260,7 @@ public sealed class WorldEnvironment : Component
 	/// </summary>
 	void AddSky( WeatherState w )
 	{
-		var sky = Child( "Sky" ).AddComponent<SkyBox2D>();
+		sky = Child( "Sky" ).AddComponent<SkyBox2D>();
 		// The weather's ambient light is the fill; the sky lighting the scene as well doubled it
 		sky.SkyIndirectLighting = false;
 
@@ -149,6 +283,8 @@ public sealed class WorldEnvironment : Component
 		{
 			material.Set( "g_tSkyTexture", cubemap );
 			sky.SkyMaterial = material;
+			skyMaterial = material;
+			skyTexture = cubemap;
 			sky.Tint = Color.White;
 			return;
 		}

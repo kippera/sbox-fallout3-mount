@@ -403,11 +403,11 @@ static class Program
 				{
 					var edid = (string)recordType.GetMethod( "String" ).Invoke( rec, new object[] { "EDID" } ) ?? "";
 					if ( parts.Length > 1 && !edid.Contains( parts[1], StringComparison.OrdinalIgnoreCase ) ) continue;
-					if ( shown++ >= 4 ) break;
+					if ( shown++ >= (Environment.GetEnvironmentVariable( "RECORDS_MAX" ) is { } mx ? int.Parse( mx ) : 4) ) break;
 					var fields = (List<(string, byte[])>)Get( rec, "Fields" );
 					Console.WriteLine( $"  {parts[0]} {edid} {(uint)Get( rec, "FormId" ):x8}: " + string.Join( " ", fields.Select( f => f.Item2.Length <= 24 ? $"{f.Item1.Replace( "\0", "0" )}[{BitConverter.ToString( f.Item2 )}]" : $"{f.Item1.Replace( "\0", "0" )}({f.Item2.Length})" ) ) );
-					if ( parts[0] == "IMGS" && fields.FirstOrDefault( f => f.Item1 == "DNAM" ).Item2 is { Length: >= 152 } dn )
-						Console.WriteLine( "     floats: " + string.Join( " ", Enumerable.Range( 0, 38 ).Select( i => $"{i * 4}:{BitConverter.ToSingle( dn, i * 4 ):0.###}" ) ) );
+					if ( parts[0] == "IMGS" && fields.FirstOrDefault( f => f.Item1 == "DNAM" ).Item2 is { Length: >= 100 } dn )
+						Console.WriteLine( "     floats: " + string.Join( " ", Enumerable.Range( 0, dn.Length / 4 ).Select( i => $"{i * 4}:{BitConverter.ToSingle( dn, i * 4 ):0.###}" ) ) );
 				}
 			}
 			return;

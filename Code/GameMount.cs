@@ -520,6 +520,8 @@ public sealed partial class GameMount : BaseGameMount
 		"ALCH", "AMMO",
 		// Voice types, for which lines a creature speaks
 		"VTYP",
+		// Weather regions and the image spaces their weathers grade the view with
+		"REGN", "IMGS",
 		// Landscape textures, and the climate, weather and water the worlds name
 		"LTEX", "TXST", "CLMT", "WTHR", "WATR"];
 

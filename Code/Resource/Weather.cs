@@ -8,7 +8,36 @@ namespace Fallout;
 /// SunDirection is the way the sunlight travels, in game axes (which are engine axes, only smaller).
 /// </summary>
 internal readonly record struct WeatherState( Color SkyUpper, Color SkyLower, Color Horizon, Color Fog, Color Ambient,
-	Color Sunlight, Color Sun, float FogNear, float FogFar, float FogPower, Vector3 SunDirection );
+	Color Sunlight, Color Sun, float FogNear, float FogFar, float FogPower, Vector3 SunDirection, ImageGrade Grade = default );
+
+/// <summary>
+/// An image space's colour grade (IMGS DNAM, its "cinematic" part): saturation at 96, contrast around a middle grey
+/// (100, the grey; 104, the contrast), brightness at 108, and a tint colour (112-120) mixed in by an amount (124).
+/// The Wasteland's washed-out green is this: low saturation and a yellow-green tint.
+/// </summary>
+internal readonly record struct ImageGrade( float Saturation, float Contrast, float Brightness, Color Tint, float TintAmount )
+{
+	public static readonly ImageGrade None = new( 1f, 1f, 1f, Color.White, 0f );
+
+	public bool IsSet => Saturation > 0f || Contrast > 0f || Brightness > 0f;
+
+	public static ImageGrade Blend( ImageGrade a, ImageGrade b, float t )
+	{
+		if ( !a.IsSet ) a = None;
+		if ( !b.IsSet ) b = None;
+		float L( float x, float y ) => x + (y - x) * t;
+		return new ImageGrade( L( a.Saturation, b.Saturation ), L( a.Contrast, b.Contrast ), L( a.Brightness, b.Brightness ),
+			Color.Lerp( a.Tint, b.Tint, t ), L( a.TintAmount, b.TintAmount ) );
+	}
+
+	public static ImageGrade? Read( byte[] dnam )
+	{
+		if ( dnam is not { Length: >= 128 } ) return null;
+		float F( int at ) => BinaryPrimitives.ReadSingleLittleEndian( dnam.AsSpan( at ) ) is var v && float.IsFinite( v ) ? v : 0f;
+		return new ImageGrade( F( 96 ) > 0f ? F( 96 ) : 1f, F( 104 ) > 0f ? F( 104 ) : 1f, F( 108 ) > 0f ? F( 108 ) : 1f,
+			new Color( F( 112 ), F( 116 ), F( 120 ) ), Math.Clamp( F( 124 ), 0f, 1f ) );
+	}
+}
 
 /// <summary>
 /// A worldspace's weather at a fixed hour: its climate (CLMT) names the weathers it cycles through and when the sun
@@ -26,7 +55,11 @@ internal static class Weather
 	/// <summary>Sunrise begin/end and sunset begin/end, in hours, for a climate without TNAM (the Wasteland's own).</summary>
 	static readonly float[] DefaultTimes = [5f, 9f, 16f, 20f];
 
-	public static WeatherState? Evaluate( GameMount host, WorldEntry world, float hour )
+	/// <summary>
+	/// The world's weather at an hour: <paramref name="weather"/> when given (a region's), else its climate's usual
+	/// one; the climate still says when the sun rises and sets.
+	/// </summary>
+	public static WeatherState? Evaluate( GameMount host, WorldEntry world, float hour, uint weather = 0 )
 	{
 		if ( host is null || world is null ) return null;
 
@@ -36,6 +69,7 @@ internal static class Weather
 
 		var times = DefaultTimes;
 		byte[] colours = null, fog = null;
+		(EsmFile File, EsmRecord Record)? chosen = weather != 0 && host.Form( weather ) is { Record.Type: "WTHR" } given ? given : null;
 
 		if ( climate != 0 && host.Form( climate ) is { Record.Type: "CLMT" } clmt )
 		{
@@ -47,15 +81,34 @@ internal static class Weather
 			}
 
 			// WLST: (weather, chance, global) per entry. The first is the climate's usual weather.
-			if ( clmt.Record.Field( "WLST" ) is { Length: >= 12 } list
-				&& host.Form( clmt.File, BinaryPrimitives.ReadUInt32LittleEndian( list ) ) is { Record.Type: "WTHR" } weather )
-			{
-				colours = weather.Record.Field( "NAM0" );
-				fog = weather.Record.Field( "FNAM" );
-			}
+			if ( chosen is null && clmt.Record.Field( "WLST" ) is { Length: >= 12 } list
+				&& host.Form( clmt.File, BinaryPrimitives.ReadUInt32LittleEndian( list ) ) is { Record.Type: "WTHR" } usual )
+				chosen = usual;
 		}
 
-		return colours is { Length: >= 160 } ? FromWeather( colours, fog, times, hour ) : Fallback( times, hour );
+		if ( chosen is { } w )
+		{
+			colours = w.Record.Field( "NAM0" );
+			fog = w.Record.Field( "FNAM" );
+		}
+		if ( colours is not { Length: >= 160 } ) return Fallback( times, hour );
+
+		var state = FromWeather( colours, fog, times, hour );
+		return state with { Grade = GradeOf( host, chosen.Value, times, hour ) };
+	}
+
+	/// <summary>
+	/// The weather's colour grade at an hour: its four image spaces ("\0IAD": sunrise, day, sunset, night) blended
+	/// across the day as its colours are.
+	/// </summary>
+	static ImageGrade GradeOf( GameMount host, (EsmFile File, EsmRecord Record) weather, float[] times, float hour )
+	{
+		var spaces = weather.Record.Fields.Where( f => f.Type == "\0IAD" && f.Data is { Length: >= 4 } )
+			.Select( f => weather.File.Global( BinaryPrimitives.ReadUInt32LittleEndian( f.Data ) ) ).ToList();
+		if ( spaces.Count < 4 ) return ImageGrade.None;
+		ImageGrade At( int phase ) => host.Form( spaces[phase] ) is { Record.Type: "IMGS" } imgs && ImageGrade.Read( imgs.Record.Field( "DNAM" ) ) is { } grade ? grade : ImageGrade.None;
+		var (phase, next, weight) = Phases( times, Wrap( hour ) );
+		return ImageGrade.Blend( At( phase ), At( next ), 1f - weight );
 	}
 
 	static WeatherState FromWeather( byte[] colours, byte[] fog, float[] times, float hour )
@@ -84,6 +137,15 @@ internal static class Weather
 			Get( SunlightType ), Get( SunType ),
 			Lerp( nightNear, dayNear, day ), Lerp( nightFar, dayFar, day ), Sane( Lerp( nightPower, dayPower, day ), 1f ),
 			SunDirection( times, Wrap( hour ) ) );
+	}
+
+	/// <summary>Two weathers mixed, as the game crossfades from one to the next.</summary>
+	public static WeatherState Blend( WeatherState a, WeatherState b, float t )
+	{
+		Color C( Color x, Color y ) => Color.Lerp( x, y, t );
+		return new WeatherState( C( a.SkyUpper, b.SkyUpper ), C( a.SkyLower, b.SkyLower ), C( a.Horizon, b.Horizon ), C( a.Fog, b.Fog ),
+			C( a.Ambient, b.Ambient ), C( a.Sunlight, b.Sunlight ), C( a.Sun, b.Sun ), Lerp( a.FogNear, b.FogNear, t ), Lerp( a.FogFar, b.FogFar, t ),
+			Lerp( a.FogPower, b.FogPower, t ), Vector3.Lerp( a.SunDirection, b.SunDirection, t ).Normal, ImageGrade.Blend( a.Grade, b.Grade, t ) );
 	}
 
 	/// <summary>A clear Wasteland day, for a world whose weather can't be read.</summary>
