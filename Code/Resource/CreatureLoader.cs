@@ -86,6 +86,11 @@ internal sealed class CreatureLoader( string skeleton, string[] parts, float siz
 
 		if ( bounds.Mins.x > bounds.Maxs.x ) throw new InvalidDataException( $"{skeleton} has no body parts to draw" );
 
+		// A hovering robot (an eyebot, a Mister Gutsy) has nothing below its body down to the ground it hovers over.
+		// Its bounds reach the ground anyway: things placing it by its bounds (the spawn menu sets the lowest point on
+		// the floor) would otherwise sink it until it sat on the floor.
+		if ( bounds.Mins.z > 0f ) builder.WithViewBounds( new BBox( bounds.Mins.WithZ( 0f ), bounds.Maxs ) );
+
 		if ( ragdoll ) AddRagdoll( builder, nif, bones );
 		AddAnimations( builder, bones, folder );
 		return builder.Create();
