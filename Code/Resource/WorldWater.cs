@@ -51,7 +51,7 @@ internal static class WorldWater
 	/// The cell's own water height (XCLW) if it has one; with none, the world's default water level where the land
 	/// dips below it. Null for no water.
 	/// </summary>
-	static float? Height( WorldEntry world, CellEntry cell, float? minLandHeight )
+	internal static float? Height( WorldEntry world, CellEntry cell, float? minLandHeight )
 	{
 		// The game writes the largest float for "the world's default height", as with no XCLW at all: not "no water"
 		// (every cell of Point Lookout has it, and its sea is the default water)

@@ -392,11 +392,21 @@ public sealed partial class GameMount : BaseGameMount
 		if ( Form( file, weapon.Field( "NAM0" ) is { Length: >= 4 } nam0 ? BitConverter.ToUInt32( nam0, 0 ) : 0 ) is { } ammoForm )
 			ammo = ammoForm.Record.String( "FULL" ) ?? ammoForm.Record.String( "EDID" );
 
+		// Worn on the hand (knuckles): its biped list (BIPL) names the piece the hand wears, an armour addon whose model is
+		// skinned to the hand; it lies about as its world object (MOD4), and the fists' animations swing it
+		string hand = null;
+		if ( Form( file, weapon.Field( "BIPL" ) is { Length: >= 4 } bipl ? BitConverter.ToUInt32( bipl, 0 ) : 0 ) is { Record.Type: "FLST" } list
+			&& list.Record.Field( "LNAM" ) is { Length: >= 4 } first && Form( list.File, BitConverter.ToUInt32( first, 0 ) ) is { } piece
+			&& piece.Record.String( "MODL" ) is { } pieceModel )
+			hand = $"meshes\\{pieceModel.Replace( '/', '\\' ).TrimStart( '\\' )}";
+		var lying = hand is not null ? weapon.String( "MOD4" ) ?? weapon.String( "MODL" ) : weapon.String( "MODL" );
+
 		return new PlayerWeapon
 		{
 			Title = weapon.String( "FULL" ) ?? weapon.String( "EDID" ),
-			WorldModel = weapon.String( "MODL" ),
-			FirstPersonModel = firstPerson ?? weapon.String( "MODL" ),
+			WorldModel = lying,
+			HandModel = hand,
+			FirstPersonModel = hand is not null ? null : firstPerson ?? weapon.String( "MODL" ),
 			Ammo = ammo,
 			AmmoId = Ref( "NAM0" ),
 			ReloadVariant = (char)('a' + Math.Clamp( (int)dnam[15], 0, 10 )),
@@ -467,15 +477,16 @@ public sealed partial class GameMount : BaseGameMount
 			};
 			if ( prefix is null || ReadWeapon( file, record ) is not { Player: { } player } stats ) continue;
 
-			var gunModel = $"meshes\\{(player.FirstPersonModel ?? "").TrimStart( '\\' )}";
-			if ( !files.ContainsKey( gunModel ) ) continue;
+			var gunModel = player.FirstPersonModel is { Length: > 0 } fp ? $"meshes\\{fp.TrimStart( '\\' )}" : null;
+			bool worn = player.HandModel is not null && files.ContainsKey( player.HandModel );
+			if ( gunModel is null ? !worn : !files.ContainsKey( gunModel ) ) continue;
 			var slug = Slug( record.String( "EDID" ) ?? $"{record.FormId:x8}" );
 			if ( !names.Add( slug ) ) continue;
 
 			var clips = FirstPersonClips( prefix, dnam );
 			if ( clips.Count == 0 ) continue;
 
-			context.Add( ResourceType.Model, $"weapons/firstperson/{slug}", new ViewModelLoader( gunModel, clips, player.FirstPersonTextures ) { Flags = ResourceFlags.DeveloperOnly } );
+			context.Add( ResourceType.Model, $"weapons/firstperson/{slug}", new ViewModelLoader( gunModel, clips, player.FirstPersonTextures, worn ? player.HandModel : null ) { Flags = ResourceFlags.DeveloperOnly } );
 			var rig = $"mount://{Ident}/weapons/firstperson/{slug}.vmdl";
 			var world = EffectModelPath( player.WorldModel );
 			var prefab = new WeaponPrefab( stats, prefix, rig, world, clips );
@@ -567,6 +578,8 @@ public sealed partial class GameMount : BaseGameMount
 		"REGN", "IMGS", "IMAD",
 		// People: their races, hair, eyes and head parts, clothes, factions, and the leveled lists that pick them
 		"NPC_", "RACE", "HAIR", "EYES", "HDPT", "ARMO", "FACT", "LVLN", "LVLI", "LVLC",
+		// Form lists and armour addons: a worn weapon's (knuckles') piece on the hand
+		"FLST", "ARMA",
 		// Landscape textures, and the climate, weather and water the worlds name
 		"LTEX", "TXST", "CLMT", "WTHR", "WATR"];
 
@@ -623,7 +636,9 @@ public sealed partial class GameMount : BaseGameMount
 			try
 			{
 				foreach ( var record in master.ReadTopGroups( PlaceableTypes ) )
-					bases[record.FormId] = new BaseForm( record.Type, record.String( "MODL" ), record.Type == "LIGH" ? record.Field( "DATA" ) : null,
+					// A weapon worn on the hand (knuckles) lies about as its "world object" (MOD4); its MODL, if any, is the worn piece
+					bases[record.FormId] = new BaseForm( record.Type,
+						record.Type == "WEAP" && record.Field( "BIPL" ) is not null && record.String( "MOD4" ) is { } lying ? lying : record.String( "MODL" ), record.Type == "LIGH" ? record.Field( "DATA" ) : null,
 						Fade: record.Type == "LIGH" && record.Field( "FNAM" ) is { Length: >= 4 } fn && BitConverter.ToSingle( fn, 0 ) is var f && float.IsFinite( f ) && f > 0 ? f : 1f,
 						// Sound sources placed as they are, and the hum or crackle an activator or light makes
 						Sound: record.Type == "SOUN" ? record.FormId

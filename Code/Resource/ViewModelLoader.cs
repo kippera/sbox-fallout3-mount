@@ -12,8 +12,10 @@ namespace Fallout;
 /// so they stay on the gun; the elbows are solved for the Sandbox arms' own lengths; fingers keep their own lengths
 /// and take the game's finger rotations.
 /// </summary>
+/// <param name="gunModel">The weapon's first-person model; null for one worn on the hand instead (knuckles).</param>
+/// <param name="handModel">A model worn on the right hand (brass knuckles: skinned to the hand's bones), riding the hand.</param>
 internal sealed class ViewModelLoader( string gunModel, IReadOnlyList<(string Clip, string File, bool Loop)> clips,
-	IReadOnlyList<string> textureSwaps = null ) : ResourceLoader<GameMount>
+	IReadOnlyList<string> textureSwaps = null, string handModel = null ) : ResourceLoader<GameMount>
 {
 	public const string ArmsModel = "weapons/shared/first_person/v_first_person_arms_human.vmdl";
 
@@ -121,7 +123,7 @@ internal sealed class ViewModelLoader( string gunModel, IReadOnlyList<(string Cl
 		}
 
 		// The gun: its root rides the game's "Weapon" bone; every node below becomes a bone the animations can move
-		var gun = new Nif( Host.Read( gunModel ) );
+		var gun = gunModel is not null ? new Nif( Host.Read( gunModel ) ) : null;
 		int weaponSource = rig.Find( "Weapon" );
 		var shapes = new List<(Nif.AvObject Object, int Data, int Bone)>();
 		var gunControllers = new List<(string Node, int Controller)>();
@@ -141,10 +143,16 @@ internal sealed class ViewModelLoader( string gunModel, IReadOnlyList<(string Cl
 			byName[name] = at;
 			foreach ( int child in o.Children ) VisitGun( child, at, depth + 1 );
 		}
-		VisitGun( 0, -1, 0 );
+		if ( gun is not null ) VisitGun( 0, -1, 0 );
+		else
+		{
+			// Nothing held: the bone is still there for a worn piece to ride
+			byName["Weapon"] = bones.Count;
+			bones.Add( new Bone { Name = "Weapon", Parent = -1, Gun = true, GunLocal = Nif.Placement.Identity } );
+		}
 
 		// The gun's own moving parts (the plasma rifle's spinning bolt): controllers on its nodes, run on every clip's clock
-		ownLoop = NifAnimation.NodeLoop( gun, gunControllers );
+		ownLoop = gun is not null ? NifAnimation.NodeLoop( gun, gunControllers ) : null;
 
 		// The gun's rest: where the first clip holds it
 		var restClip = clips.Count > 0 ? Read( clips[0].File ) : null;
@@ -162,7 +170,9 @@ internal sealed class ViewModelLoader( string gunModel, IReadOnlyList<(string Cl
 		foreach ( var bone in bones )
 			builder.AddBone( bone.Name, bone.Bind.Position, bone.Bind.Rotation, bone.Parent >= 0 ? bones[bone.Parent].Name : null );
 
-		AddGun( builder, gun, shapes, bones );
+		if ( gun is not null ) AddGun( builder, gun, shapes, bones );
+		if ( handModel is not null && Host.Exists( handModel ) )
+			AddWorn( builder, new Nif( Host.Read( handModel ) ), rig.Pose( restClip, restClip?.Start ?? 0f ), rig, byName["Weapon"], bones );
 
 		foreach ( var (clipName, file, loop) in clips )
 		{
@@ -377,6 +387,73 @@ internal sealed class ViewModelLoader( string gunModel, IReadOnlyList<(string Cl
 
 			var tangents = MeshTools.Tangents( vertices.Select( v => v.Position ).ToArray(), vertices.Select( v => v.Normal ).ToArray(),
 				vertices.Select( v => v.Uv ).ToArray(), geometry.Triangles );
+			for ( int i = 0; i < count; i++ ) vertices[i].Tangent = tangents[i];
+
+			var mesh = new Mesh( Host.GetMaterial( surface ) );
+			mesh.CreateVertexBuffer<Vertex>( count, vertices );
+			mesh.CreateIndexBuffer( indices.Count, indices );
+			mesh.Bounds = bounds;
+			builder.AddMesh( mesh );
+		}
+	}
+
+	/// <summary>
+	/// A piece worn on the hand (knuckles), skinned to the game's hand bones: each vertex put where those bones hold it
+	/// in the rest pose, then carried by the weapon bone, which the hand carries; the fingers' small moves don't bend it.
+	/// </summary>
+	void AddWorn( ModelBuilder builder, Nif worn, (Vector3 Position, Rotation Rotation)[] pose, FirstPersonRig rig, int carrier, List<Bone> bones )
+	{
+		var shapes = new List<(Nif.AvObject Object, int Data, int Skin)>();
+		void Visit( int block, int depth )
+		{
+			var type = worn.TypeOf( block );
+			if ( depth > 64 || (!Nif.IsNode( type ) && !Nif.IsShape( type )) ) return;
+			var o = worn.ReadObject( block, out int data, out int skin );
+			if ( o.Hidden ) return;
+			if ( Nif.IsShape( type ) ) { shapes.Add( (o, data, skin) ); return; }
+			foreach ( int child in o.Children ) Visit( child, depth + 1 );
+		}
+		Visit( 0, 0 );
+
+		var boneId = new Color32( (byte)Math.Min( carrier, 255 ), 0, 0, 0 );
+		foreach ( var (o, dataBlock, skinBlock) in shapes )
+		{
+			var geometry = worn.ReadGeometry( dataBlock );
+			if ( geometry is null || geometry.Triangles.Count == 0 || skinBlock < 0 || worn.ReadSkin( skinBlock ) is not { } skin ) continue;
+			int count = geometry.Vertices.Length;
+			var positions = new Vector3[count];
+			var normals = new Vector3[count];
+			for ( int b = 0; b < skin.Bones.Length; b++ )
+			{
+				int source = rig.Find( worn.ReadObject( skin.Bones[b], out _, out _ ).Name ?? "" );
+				if ( source < 0 ) continue;
+				foreach ( var (vertex, weight) in skin.Weights[b] )
+				{
+					if ( vertex >= count || weight <= 0 ) continue;
+					positions[vertex] += (pose[source].Position + pose[source].Rotation * (skin.SkinToBone[b].Apply( geometry.Vertices[vertex] ) * GameMount.Scale)) * weight;
+					if ( vertex < geometry.Normals.Length ) normals[vertex] += pose[source].Rotation * skin.SkinToBone[b].ApplyDirection( geometry.Normals[vertex] ) * weight;
+				}
+			}
+
+			var surface = worn.ReadSurface( o.Properties );
+			var vertices = new Vertex[count];
+			var bounds = new BBox { Mins = float.MaxValue, Maxs = float.MinValue };
+			for ( int i = 0; i < count; i++ )
+			{
+				bounds = bounds.AddPoint( positions[i] );
+				vertices[i] = new Vertex
+				{
+					Position = positions[i],
+					Normal = normals[i].IsNearZeroLength ? Vector3.Up : normals[i].Normal,
+					Uv = i < geometry.Uvs.Length ? geometry.Uvs[i] : Vector2.Zero,
+					Color = new Color32( 255, 255, 255, 255 ),
+					Bones = boneId,
+					Weights = new Color32( 255, 0, 0, 0 ),
+				};
+			}
+			var indices = new List<int>( geometry.Triangles.Count * 3 );
+			foreach ( var (a, b, c) in geometry.Triangles ) { indices.Add( a ); indices.Add( b ); indices.Add( c ); }
+			var tangents = MeshTools.Tangents( positions, vertices.Select( v => v.Normal ).ToArray(), vertices.Select( v => v.Uv ).ToArray(), geometry.Triangles );
 			for ( int i = 0; i < count; i++ ) vertices[i].Tangent = tangents[i];
 
 			var mesh = new Mesh( Host.GetMaterial( surface ) );

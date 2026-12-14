@@ -82,6 +82,9 @@ public sealed class PlayerWeapon
 	public string Title { get; set; }
 	public string WorldModel { get; set; }
 	public string FirstPersonModel { get; set; }
+
+	/// <summary>A model worn on the hand instead of held (brass knuckles), skinned to the hand: its archive path.</summary>
+	public string HandModel { get; set; }
 	public string Ammo { get; set; }
 
 	/// <summary>The AMMO record it fires: guns firing the same ammo share one reserve, topped up by ammo boxes.</summary>

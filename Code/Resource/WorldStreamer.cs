@@ -78,6 +78,9 @@ public sealed class WorldStreamer : Component
 		/// <summary>The land's lowest and highest point, in game units, if it has land.</summary>
 		public float? MinHeight, MaxHeight;
 
+		/// <summary>The cell's water surface, in game units, if it has water.</summary>
+		public float? Water;
+
 		public Task<CellData> Read;
 		public GameObject Objects;
 		public bool Building;
@@ -392,6 +395,7 @@ public sealed class WorldStreamer : Component
 		world.Cells.TryGetValue( (slot.X, slot.Y), out var cell );
 		// A cell without land (open sea) lies at the world's default land height, under its default water
 		WorldEnvironment.AddCellWater( root, world, cell, slot.X, slot.Y, slot.MinHeight ?? world.DefaultLand );
+		slot.Water = cell is null ? null : WorldWater.Height( world, cell, slot.MinHeight ?? world.DefaultLand );
 		if ( mesh is null ) return;
 
 		Model model;
@@ -599,7 +603,7 @@ public sealed class WorldStreamer : Component
 			// A door's model is loaded by now, so placing it (which loads it again by path) costs nothing more
 			if ( pending.Door ) Placement.PlaceDoor( host, pending.Item, pending.Form, slot.Objects );
 			else Placement.AttachItem( Placement.PlaceStatic( model, pending.Item, System.IO.Path.GetFileNameWithoutExtension( pending.Form.Model ), slot.Objects,
-				pending.Form.Type == "TREE" ? GameMount.PropKind.Static : host.PlacedModel( pending.Form.Model )?.Kind ?? GameMount.PropKind.Static ),
+				KindOf( slot, pending ) ),
 				pending.Form, pending.Item.Base, pending.Item.Id );
 		}
 		catch ( Exception e )
@@ -607,6 +611,19 @@ public sealed class WorldStreamer : Component
 			Log.Warning( e, $"Couldn't place {pending.Form.Model}" );
 		}
 		return true;
+	}
+
+	/// <summary>
+	/// How a placed object behaves. Loose clutter under the cell's water (planks, crates, debris on a river bed) stays
+	/// where the game put it: the engine's water floats it up into whatever is over it, over and over, which the game
+	/// never does to things at rest.
+	/// </summary>
+	GameMount.PropKind KindOf( Slot slot, Pending pending )
+	{
+		if ( pending.Form.Type == "TREE" ) return GameMount.PropKind.Static;
+		var kind = host.PlacedModel( pending.Form.Model )?.Kind ?? GameMount.PropKind.Static;
+		if ( kind == GameMount.PropKind.Dynamic && slot.Water is { } water && pending.Item.Position.z < water + 16f ) return GameMount.PropKind.Static;
+		return kind;
 	}
 
 	void GoLive( Slot slot )
