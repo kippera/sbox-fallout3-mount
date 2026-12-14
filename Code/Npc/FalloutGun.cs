@@ -177,7 +177,9 @@ public sealed class FalloutGun : BaseCombatWeapon
 		// The cone the next shot can stray within, as pixels from the centre
 		float fov = (Scene.Camera?.FieldOfView ?? 90f) * MathF.PI / 180f;
 		float spread = MathF.Min( Gun?.Spread ?? 0f, 20f ) * 0.6f * 0.5f * MathF.PI / 180f;
-		float apart = MathF.Tan( spread ) / MathF.Tan( fov * 0.5f ) * (Screen.Width * 0.5f);
+		// The camera's field of view may be measured up and down (the Sandbox player's is) or across
+		bool vertical = Scene.Camera is { FovAxis: CameraComponent.Axis.Vertical };
+		float apart = MathF.Tan( spread ) / MathF.Tan( fov * 0.5f ) * ((vertical ? Screen.Height : Screen.Width) * 0.5f);
 
 		var colour = HudColour.WithAlpha( 0.9f );
 		float top = center.y - size.y * 0.5f;
@@ -241,7 +243,9 @@ public sealed class FalloutGun : BaseCombatWeapon
 				ShootBullet( tr, Gun.Damage, 100f );
 				FalloutFx.Impact( effects, tr, Gun.Color );
 			}
-			if ( FalloutFx.Beam( effects?.ProjectileModel, muzzle, tr.EndPosition, effects?.FadeTime ?? 0.2f ) is null )
+			// A bullet's tracer now and then, flying from the muzzle; a beam weapon's beam
+			if ( effects is { Hitscan: true } ) CreatureShot.HitscanTracer( Scene, muzzle, tr.EndPosition, Gun );
+			else if ( FalloutFx.Beam( effects?.ProjectileModel, muzzle, tr.EndPosition, effects?.FadeTime ?? 0.2f ) is null )
 				CreatureShot.Tracer( Scene, muzzle, tr.EndPosition, Gun.Color );
 		}
 		else

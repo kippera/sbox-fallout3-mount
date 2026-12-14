@@ -241,8 +241,10 @@ public sealed partial class GameMount : BaseGameMount
 			float flies = BitConverter.ToSingle( shot, 8 );
 			gravity = BitConverter.ToSingle( shot, 4 );
 
-			// Beams hit at once; everything else flies, as in the game
-			if ( kind != 4 && flies > 0 ) speed = flies * Scale;
+			// Beams hit at once, and so do hitscan shots (flag 0x0001: bullets), whose speed is only their tracer's;
+			// everything else flies, as in the game
+			bool hitscan = (BitConverter.ToUInt16( shot, 0 ) & 0x0001) != 0;
+			if ( kind != 4 && flies > 0 && !hitscan ) speed = flies * Scale;
 
 			if ( Form( projectileFile, BitConverter.ToUInt32( shot, 20 ) ) is { Record.Type: "LIGH" } flash && flash.Record.Field( "DATA" ) is { Length: >= 11 } light )
 			{
@@ -255,6 +257,8 @@ public sealed partial class GameMount : BaseGameMount
 			float range = BitConverter.ToSingle( shot, 12 );
 			effects.ProjectileRange = float.IsFinite( range ) && range > 0 ? range * Scale : 0f;
 			effects.TracerChance = BitConverter.ToSingle( shot, 24 );
+			effects.Hitscan = hitscan && kind != 4;
+			effects.TracerSpeed = flies > 0 ? flies * Scale : 0f;
 			effects.ProjectileSound = projectileFile.Global( BitConverter.ToUInt32( shot, 40 ) );
 
 			// The flash only shows when the projectile says it has one (flag 0x0008) and shows it for some time; the

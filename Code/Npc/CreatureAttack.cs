@@ -11,6 +11,13 @@ public sealed class WeaponEffects
 {
 	public uint FireSound { get; set; }
 
+	/// <summary>
+	/// The shot hits at once (the projectile record's hitscan flag: bullets); what flies is only its tracer, at
+	/// <see cref="TracerSpeed"/>, as often as <see cref="TracerChance"/> says.
+	/// </summary>
+	public bool Hitscan { get; set; }
+	public float TracerSpeed { get; set; }
+
 	/// <summary>The fire sound is one loop held while firing, with its spin-up and spin-down (the minigun, the flamer).</summary>
 	public bool FireLoops { get; set; }
 
@@ -368,8 +375,9 @@ public sealed class CreatureAttack : BaseCombatWeapon
 				FalloutFx.Impact( effects, tr, with.Color );
 			}
 
-			// The game's beam model stretched to the hit, or a plain beam when it has none
-			if ( FalloutFx.Beam( effects?.ProjectileModel, muzzle, tr.EndPosition, effects?.FadeTime ?? 0.2f ) is null )
+			// A bullet's tracer now and then; a beam weapon's beam model stretched to the hit, or a plain beam
+			if ( effects is { Hitscan: true } ) CreatureShot.HitscanTracer( Scene, muzzle, tr.EndPosition, with );
+			else if ( FalloutFx.Beam( effects?.ProjectileModel, muzzle, tr.EndPosition, effects?.FadeTime ?? 0.2f ) is null )
 				CreatureShot.Tracer( Scene, muzzle, tr.EndPosition, with.Color );
 			return;
 		}
@@ -425,11 +433,29 @@ public sealed class CreatureShot : Component
 		shot.line.VectorPoints = [from, to];
 	}
 
-	/// <summary>A shot that flies at <paramref name="velocity"/> until it hits something.</summary>
-	public static void Launch( Scene scene, Vector3 from, Vector3 velocity, CreatureGun gun, GameObject shooter, GameObject attacker, GameObject weapon )
+	/// <summary>
+	/// A hitscan shot's tracer (bullets): the hit is already done; now and then, as the record's tracer chance says, its
+	/// tracer flies from the muzzle to where it hit and is gone, touching nothing.
+	/// </summary>
+	public static void HitscanTracer( Scene scene, Vector3 from, Vector3 to, CreatureGun gun )
+	{
+		if ( gun?.Effects is not { } effects || Game.Random.Float() >= effects.TracerChance ) return;
+		float speed = effects.TracerSpeed > 0f ? effects.TracerSpeed : 5000f;
+		var path = to - from;
+		if ( path.Length < 1f ) return;
+		Launch( scene, from, path.Normal * speed, gun, null, null, null, path.Length );
+	}
+
+	/// <summary>
+	/// A shot that flies at <paramref name="velocity"/> until it hits something; or, given <paramref name="visualReach"/>,
+	/// only a tracer that flies that far and is gone, hitting nothing.
+	/// </summary>
+	public static void Launch( Scene scene, Vector3 from, Vector3 velocity, CreatureGun gun, GameObject shooter, GameObject attacker, GameObject weapon,
+		float visualReach = 0f )
 	{
 		var go = new GameObject( true, "Creature shot" ) { NetworkMode = NetworkMode.Never, WorldPosition = from };
 		var shot = go.AddComponent<CreatureShot>();
+		shot.visualReach = visualReach;
 		shot.velocity = velocity;
 		shot.damage = gun.Damage;
 		shot.splashRadius = gun.SplashRadius;
@@ -449,7 +475,8 @@ public sealed class CreatureShot : Component
 		// a plain glowing streak.
 		var effects = gun.Effects;
 		bool bullet = effects is { TracerChance: > 0f };
-		bool shown = !bullet || Game.Random.Float() < effects.TracerChance;
+		// A hitscan tracer already passed its chance; a flying bullet rolls it here
+		bool shown = visualReach > 0f || !bullet || Game.Random.Float() < effects.TracerChance;
 		var nose = Rotation.LookAt( velocity ) * Rotation.FromYaw( -90 );
 		if ( shown && FalloutEffect.Spawn( effects?.ProjectileModel, new Transform( from, nose ), float.PositiveInfinity, 0f ) is { } played )
 		{
@@ -509,9 +536,23 @@ public sealed class CreatureShot : Component
 			line.Color = color.WithAlpha( MathF.Max( expires.Relative / 0.12f, 0f ) );
 	}
 
+	/// <summary>How far a tracer flies before it's gone; 0 for a real shot.</summary>
+	float visualReach;
+
 	protected override void OnFixedUpdate()
 	{
 		if ( beam ) return;
+
+		// Only a tracer: on to where the shot already hit, then gone
+		if ( visualReach > 0f )
+		{
+			var step = velocity * Time.Delta;
+			visualReach -= step.Length;
+			WorldPosition += step;
+			if ( line.IsValid() ) line.VectorPoints = [WorldPosition - velocity.Normal * 24f, WorldPosition];
+			if ( visualReach <= 0f ) { Release(); GameObject.Destroy(); }
+			return;
+		}
 
 		// Lobbed shots (spit, grenades) fall as the projectile record says
 		velocity += Vector3.Down * Gravity * gravity * Time.Delta;
