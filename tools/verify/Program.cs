@@ -392,7 +392,7 @@ static class Program
 		// ITEMS=1: aid items and their effects, ammo records
 		if ( Environment.GetEnvironmentVariable( "ITEMS" ) is { Length: > 0 } )
 		{
-			var wantedTypes = new HashSet<string> { "ALCH", "MGEF", "AMMO" };
+			var wantedTypes = new HashSet<string> { "ALCH", "MGEF", "AMMO", "PROJ", "EXPL" };
 			var all = new List<object>();
 			foreach ( var master in masters )
 			{
@@ -412,6 +412,13 @@ static class Program
 			{
 				var type = (string)Get( rec, "Type" );
 				if ( type == "AMMO" ) { if ( shown++ % 10 == 0 ) Console.WriteLine( $"  AMMO {S( rec, "EDID" )} '{S( rec, "FULL" )}' DATA {BitConverter.ToString( F( rec, "DATA" ) ?? new byte[0] )} model {S( rec, "MODL" )}" ); continue; }
+				if ( type == "PROJ" && (S( rec, "EDID" ) ?? "").Contains( Environment.GetEnvironmentVariable( "PROJ_NAME" ) ?? "\u0001", StringComparison.OrdinalIgnoreCase ) )
+				{
+					var pd = F( rec, "DATA" );
+					uint ex = pd is { Length: >= 40 } ? (uint)global.Invoke( file, new object[] { BitConverter.ToUInt32( pd, 36 ) } ) : 0;
+					var exRec = all.Cast<(object, object)>().Select( x => x.Item2 ).FirstOrDefault( x => (uint)Get( x, "FormId" ) == ex );
+					Console.WriteLine( $"  PROJ {S( rec, "EDID" )} flags {BitConverter.ToUInt16( pd, 0 ):x} type {BitConverter.ToUInt16( pd, 2 )} speed {BitConverter.ToSingle( pd, 8 )} range {BitConverter.ToSingle( pd, 12 )} explosion {ex:x8} {(exRec is null ? "" : S( exRec, "EDID" ) + " model " + S( exRec, "MODL" ))}" );
+				}
 				if ( type != "ALCH" ) continue;
 				var fields = (List<(string, byte[])>)Get( rec, "Fields" );
 				var parts = new List<string>();

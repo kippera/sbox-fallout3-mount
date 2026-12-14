@@ -263,7 +263,9 @@ public sealed partial class GameMount : BaseGameMount
 			effects.MuzzleTime = Math.Clamp( float.IsFinite( muzzleTime ) ? muzzleTime : 0f, 0.02f, 1f );
 			effects.FadeTime = Math.Clamp( BitConverter.ToSingle( shot, 48 ), 0.05f, 2f );
 
-			if ( Form( projectileFile, BitConverter.ToUInt32( shot, 36 ) ) is { Record.Type: "EXPL" } explosionForm && explosionForm.Record.Field( "DATA" ) is { Length: >= 20 } burst )
+			// Only a projectile flagged to explode (0x0002) does: centaur spit names an explosion but isn't flagged
+			if ( (BitConverter.ToUInt16( shot, 0 ) & 0x0002) != 0
+				&& Form( projectileFile, BitConverter.ToUInt32( shot, 36 ) ) is { Record.Type: "EXPL" } explosionForm && explosionForm.Record.Field( "DATA" ) is { Length: >= 20 } burst )
 			{
 				var (explosionFile, explosion) = explosionForm;
 				splashDamage = BitConverter.ToSingle( burst, 4 );
