@@ -404,7 +404,7 @@ public sealed partial class GameMount : BaseGameMount
 	{
 		var names = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
 		int added = 0;
-		foreach ( var (file, record) in forms.Values )
+		foreach ( var (id, (file, record)) in forms )
 		{
 			if ( record.Type != "WEAP" || record.Field( "DNAM" ) is not { Length: >= 68 } dnam || record.Field( "WNAM" ) is null ) continue;
 			if ( (dnam[12] & (0x80 | 0x20)) != 0 ) continue;
@@ -425,7 +425,7 @@ public sealed partial class GameMount : BaseGameMount
 			var prefab = new WeaponPrefab( stats, prefix, rig, world, clips );
 			prefab.Tags.Add( "weapon" );
 			context.Add( ResourceType.PrefabFile, $"entities/weapons/{slug}.prefab", prefab );
-			weaponPrefabs[record.FormId] = $"mount://{Ident}/entities/weapons/{slug}.prefab";
+			weaponPrefabs[id] = $"mount://{Ident}/entities/weapons/{slug}.prefab";
 			added++;
 		}
 		Log.Info( $"Fallout 3 mount: {added} weapons" );

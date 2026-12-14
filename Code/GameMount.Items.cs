@@ -15,7 +15,7 @@ public sealed partial class GameMount
 	const int HealthValue = 16;
 
 	readonly Dictionary<uint, string> weaponPrefabs = new();
-	readonly Dictionary<uint, BaseAmmoResource> ammoTypes = new();
+	readonly Dictionary<uint, string> ammoPaths = new();
 
 	/// <summary>
 	/// Every playable aid item and ammo box as a spawnable entity, under entities/items: the ones with a name and a
@@ -25,7 +25,20 @@ public sealed partial class GameMount
 	{
 		var names = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
 		int added = 0;
-		foreach ( var (file, record) in forms.Values )
+
+		// Every ammo type as a mounted ammo resource, like any mounted game's ammo
+		var ammoNames = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
+		foreach ( var (id, (file, record)) in forms )
+		{
+			if ( record.Type != "AMMO" ) continue;
+			var slug = Slug( record.String( "EDID" ) ?? $"{record.FormId:x8}" );
+			if ( !ammoNames.Add( slug ) ) slug = $"{slug}_{record.FormId:x8}";
+			var title = record.String( "FULL" ) is { Length: > 0 } full ? full : record.String( "EDID" ) ?? "Ammo";
+			context.Add( ResourceType.GameResource, $"ammo/{slug}.ammo", new AmmoLoader( title ) );
+			ammoPaths[id] = $"mount://{Ident}/ammo/{slug}.ammo";
+		}
+
+		foreach ( var (id, (file, record)) in forms )
 		{
 			if ( record.Type is not ("ALCH" or "AMMO") || record.String( "FULL" ) is not { Length: > 0 } title ) continue;
 			if ( record.String( "MODL" ) is not { Length: > 0 } modl || PlacedModel( modl ) is not { } placed ) continue;
@@ -34,7 +47,7 @@ public sealed partial class GameMount
 
 			var kind = record.Type == "ALCH" ? FalloutItem.ItemKind.Aid : FalloutItem.ItemKind.Ammo;
 			var folder = kind == FalloutItem.ItemKind.Aid ? "aid" : "ammo";
-			var prefab = new ItemPrefab( title, kind, record.FormId, placed.Path, placed.Kind == PropKind.Dynamic );
+			var prefab = new ItemPrefab( title, kind, id, placed.Path, placed.Kind == PropKind.Dynamic );
 			prefab.Tags.Add( "item" );
 			context.Add( ResourceType.PrefabFile, $"entities/items/{folder}/{slug}.prefab", prefab );
 			added++;
@@ -45,23 +58,29 @@ public sealed partial class GameMount
 	/// <summary>The spawnable weapon made from a WEAP record, if the mount made one.</summary>
 	internal string WeaponPrefab( uint weapon ) => weaponPrefabs.TryGetValue( weapon, out var path ) ? path : null;
 
-	/// <summary>
-	/// The ammo type every gun firing this AMMO record shares, one per record, made when first asked for. The engine
-	/// keeps reserves by a resource's path, which one made here can't have, so the rounds themselves are kept in the
-	/// holder's <see cref="FalloutAmmo"/> and the guns draw from that. Carry limits are the game's business (weight);
-	/// here a generous cap.
-	/// </summary>
+	/// <summary>The mounted ammo resource for an AMMO record (ammo/&lt;name&gt;.ammo), if it has one.</summary>
+	internal string AmmoPath( uint ammo ) => ammoPaths.TryGetValue( ammo, out var path ) ? path : null;
+
+	/// <summary>The ammo type for an AMMO record if it's loaded; else null, and it starts loading.</summary>
 	internal BaseAmmoResource AmmoType( uint ammo )
 	{
-		if ( ammo == 0 ) return null;
-		lock ( ammoTypes )
-		{
-			if ( ammoTypes.TryGetValue( ammo, out var type ) ) return type;
-			if ( Form( ammo ) is not { } form ) return null;
-			type = new BaseAmmoResource { Title = form.Record.String( "FULL" ) ?? form.Record.String( "EDID" ) ?? "Ammo", MaxReserve = 999 };
-			ammoTypes[ammo] = type;
-			return type;
-		}
+		if ( AmmoPath( ammo ) is not { } path ) return null;
+		if ( ResourceLibrary.Get<BaseAmmoResource>( path ) is { } loaded ) return loaded;
+		_ = ResourceLibrary.LoadAsync<BaseAmmoResource>( path );
+		return null;
+	}
+
+	internal Task<BaseAmmoResource> AmmoTypeAsync( uint ammo ) =>
+		AmmoPath( ammo ) is { } path ? ResourceLibrary.LoadAsync<BaseAmmoResource>( path ) : Task.FromResult<BaseAmmoResource>( null );
+
+	bool ammoWarmed;
+
+	/// <summary>Loads every ammo type once, after mounting, so guns and boxes find theirs at once.</summary>
+	internal void WarmAmmo()
+	{
+		if ( ammoWarmed ) return;
+		ammoWarmed = true;
+		foreach ( var path in ammoPaths.Values ) _ = ResourceLibrary.LoadAsync<BaseAmmoResource>( path );
 	}
 
 	uint Ref( EsmFile file, EsmRecord record, string field, int offset = 0 ) =>

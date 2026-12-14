@@ -38,34 +38,26 @@ public sealed class FalloutGun : BaseCombatWeapon
 	{
 		base.OnAwake();
 		// A finite reserve of the gun's own ammo, shared with every gun firing it and topped up by ammo boxes
+		GameMount.Current?.WarmAmmo();
 		if ( Player is { AmmoId: > 0 } player && PrimaryAmmoType is null ) PrimaryAmmoType = GameMount.Current?.AmmoType( player.AmmoId );
 	}
 
-	bool seeded;
-
-	/// <summary>Whoever carries the gun: the root its rounds are kept on.</summary>
-	GameObject Carrier => Inventory?.GameObject?.Root ?? Owner?.GameObject?.Root;
-
-	/// <summary>The first time it's taken, the gun brings its starting rounds into its carrier's pouch.</summary>
+	/// <summary>
+	/// Taken before its ammo type had loaded: the engine had nothing to seed the starting rounds into, so once the type
+	/// is there the gun takes it and brings its rounds.
+	/// </summary>
 	protected override void OnAdded( BaseInventoryComponent inventory )
 	{
 		base.OnAdded( inventory );
-		if ( seeded || Player is not { AmmoId: > 0 } player || inventory?.GameObject?.Root is not { } carrier ) return;
-		seeded = true;
-		FalloutAmmo.On( carrier ).Give( player.AmmoId, StartingAmmo );
+		if ( PrimaryAmmoType is null && Player is { AmmoId: > 0 } player && GameMount.Current is { } mount && inventory.IsValid() ) _ = TakeAmmoType( mount, player.AmmoId, inventory );
 	}
 
-	// The gun's ammo type has no resource path for the engine to keep a reserve under, so the carrier's pouch keeps it
-	protected override int GetReserveAmmo( BaseAmmoResource ammoType )
+	async Task TakeAmmoType( GameMount mount, uint ammo, BaseInventoryComponent inventory )
 	{
-		if ( ammoType is null || ammoType != PrimaryAmmoType || Player is not { AmmoId: > 0 } player ) return base.GetReserveAmmo( ammoType );
-		return Carrier is { } carrier ? FalloutAmmo.On( carrier ).Count( player.AmmoId ) : 0;
-	}
-
-	protected override int TakeReserveAmmo( BaseAmmoResource ammoType, int amount )
-	{
-		if ( ammoType is null || ammoType != PrimaryAmmoType || Player is not { AmmoId: > 0 } player ) return base.TakeReserveAmmo( ammoType, amount );
-		return Carrier is { } carrier ? FalloutAmmo.On( carrier ).Take( player.AmmoId, amount ) : 0;
+		var type = await mount.AmmoTypeAsync( ammo );
+		if ( type is null || !this.IsValid() || PrimaryAmmoType is not null ) return;
+		PrimaryAmmoType = type;
+		if ( inventory.IsValid() ) FalloutItem.GiveAmmo( inventory, type, StartingAmmo );
 	}
 
 	protected override void CreateViewModel()
