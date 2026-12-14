@@ -222,9 +222,11 @@ internal sealed class CreatureLoader( string skeleton, string[] parts, float siz
 			// A rigid piece, or any vertex no bone claimed, rides on the bone it hangs from
 			int owner = 0;
 			bool onBone = parentName is not null && byName.TryGetValue( parentName, out owner );
-			// A person's head pieces (hair, eyes) are modelled where they sit on the whole body, as the head is, and
-			// only hang from the head bone (Prn): they stay where they're modelled, moving with that bone
-			var rigid = onBone && !(modelSpace && hungFrom) ? bones[owner].Bind.Then( fromBone ) : placement;
+			// A person's head pieces hung from the head bone (Prn: hair, eyes) are modelled facing as the body does,
+			// around the head bone's position: placed at the bone without its turn, moving with it
+			var rigid = !onBone ? placement
+				: modelSpace && hungFrom ? new Nif.Placement( bones[owner].Bind.Translation, Nif.Matrix3.Identity, 1f ).Then( placement )
+				: bones[owner].Bind.Then( fromBone );
 			for ( int i = 0; i < count; i++ )
 			{
 				if ( influences[i].Count > 0 ) continue;
