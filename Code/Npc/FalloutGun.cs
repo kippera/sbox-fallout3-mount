@@ -247,20 +247,25 @@ public sealed class FalloutGun : BaseCombatWeapon
 
 		After( clip, power ? 0.55f : 0.3f, () =>
 		{
-			if ( !this.IsValid() ) return;
-			var ray = AimRay;
-			// An arm's length times the weapon's reach: a knife at hand's length, a super sledge further
-			float reach = 64f + 40f * (Player?.Reach ?? 1f);
-			var tr = Scene.Trace.Ray( ray, reach )
-				.IgnoreGameObjectHierarchy( (Owner?.GameObject ?? GameObject).Root )
-				.WithoutTags( "trigger", "playerclip" )
-				.Radius( 6f )
-				.UseHitboxes()
-				.Run();
-			if ( !tr.Hit ) return;
-			ShootBullet( tr, Gun.Damage * (power ? 2f : 1f), power ? 600f : 250f );
-			FalloutFx.Impact( Gun.Effects, tr, Gun.Color );
+			if ( this.IsValid() ) Strike( power ? 2f : 1f, power ? 600f : 250f );
 		} );
+	}
+
+	/// <summary>What's at arm's reach in front takes the weapon's damage, times <paramref name="scale"/>.</summary>
+	void Strike( float scale, float force )
+	{
+		var ray = AimRay;
+		// An arm's length times the weapon's reach: a knife at hand's length, a super sledge further
+		float reach = 64f + 40f * (Player?.Reach ?? 1f);
+		var tr = Scene.Trace.Ray( ray, reach )
+			.IgnoreGameObjectHierarchy( (Owner?.GameObject ?? GameObject).Root )
+			.WithoutTags( "trigger", "playerclip" )
+			.Radius( 6f )
+			.UseHitboxes()
+			.Run();
+		if ( !tr.Hit ) return;
+		ShootBullet( tr, Gun.Damage * scale, force );
+		FalloutFx.Impact( Gun.Effects, tr, Gun.Color );
 	}
 
 	/// <summary>
@@ -423,6 +428,8 @@ public sealed class FalloutGun : BaseCombatWeapon
 	public override void PrimaryAttack()
 	{
 		if ( Gun is null ) return;
+		// A held melee weapon (the Ripper) cuts for as long as it's held, once spun up (CanPrimaryAttack)
+		if ( Kind == WeaponKind.Melee && FireLoops ) { Strike( 1f, 80f ); HolderAttack(); return; }
 		if ( Kind == WeaponKind.Melee ) { Swing( power: false ); return; }
 		if ( Kind is WeaponKind.Thrown or WeaponKind.Mine ) { ThrowOrPlace(); return; }
 		if ( IsHeld && !TakePrimaryAmmo() ) return;

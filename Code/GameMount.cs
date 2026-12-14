@@ -481,6 +481,14 @@ public sealed partial class GameMount : BaseGameMount
 		// Melee and fists swing right and left, and have a power attack; grenades throw; mines are put down
 		if ( prefix is "h2h" or "1hm" or "2hm" )
 		{
+			// A held weapon (the Ripper: attack animation 80, its spin) runs its spin while the trigger's held
+			if ( dnam.Length > 41 && dnam[41] is 80 or 86 && Kf( dnam[41] == 80 ? "attackspin" : "attackspin2" ) is { } spin )
+			{
+				Add( "fire", spin, true );
+				Add( "equip", Kf( "equip" ), false );
+				Add( "unequip", Kf( "unequip" ), false );
+				return clips;
+			}
 			Add( "fire", Kf( "attackright_a" ) ?? Kf( "attackleft_a" ), false );
 			Add( "fire2", Kf( "attackleft_a" ) ?? Kf( "attackright_a" ), false );
 			Add( "power", Kf( "attackpower" ) ?? Kf( "attackforwardpower" ), false );

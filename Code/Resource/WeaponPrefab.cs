@@ -88,6 +88,8 @@ internal sealed class WeaponPrefab( WeaponStats stats, string prefix, string rig
 				weapon.PrimaryAmmoType = null;
 				weapon.PrimaryAutomatic = weapon.Kind == FalloutGun.WeaponKind.Melee;
 				weapon.PrimaryDelay = Math.Clamp( (Length( "fire" ) is > 0 and var swing ? swing : 1f) / speed, 0.25f, 4f );
+				// A held one (the Ripper) cuts several times a second while running
+				if ( weapon.Kind == FalloutGun.WeaponKind.Melee && stats.Effects is { FireLoops: true } ) weapon.PrimaryDelay = 0.15f;
 				weapon.SecondaryDelay = Math.Clamp( (Length( "power" ) is > 0 and var power ? power : 1.2f) / speed, 0.4f, 4f );
 				foreach ( var (clip, sequence) in sequences )
 				{
