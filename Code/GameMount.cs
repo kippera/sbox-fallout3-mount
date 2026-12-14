@@ -933,7 +933,9 @@ public sealed partial class GameMount : BaseGameMount
 					if ( nif.Blocks.Any( b => b.Type == "NiControllerManager" ) )
 					{
 						var names = NifAnimation.ReadAll( nif ).Select( q => q.Name ).ToList();
-						gate = names.Contains( "Forward", StringComparer.OrdinalIgnoreCase ) && names.Contains( "Backward", StringComparer.OrdinalIgnoreCase );
+						gate = names.Contains( "Forward", StringComparer.OrdinalIgnoreCase ) && names.Contains( "Backward", StringComparer.OrdinalIgnoreCase )
+							// A gate is something solid; particle-only ones (a radiation trap's burst) are effects
+							&& nif.Blocks.Any( b => Nif.IsShape( b.Type ) );
 					}
 				}
 				catch ( Exception ) { }

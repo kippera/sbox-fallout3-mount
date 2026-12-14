@@ -224,7 +224,7 @@ public sealed class FalloutViewModel : BaseWeaponModel
 
 	void Play( string clip, bool oneShot )
 	{
-		if ( !Renderer.IsValid() || !Has( clip ) ) return;
+		if ( !Renderer.IsValid() || Renderer.Sequence is null || !Has( clip ) ) return;
 		Renderer.Sequence.Name = clip;
 		Renderer.Sequence.Looping = !oneShot;
 		Renderer.Sequence.Time = 0;
@@ -235,7 +235,8 @@ public sealed class FalloutViewModel : BaseWeaponModel
 
 	protected override void OnUpdate()
 	{
-		if ( !Renderer.IsValid() ) return;
+		// The renderer's animation state only exists once its model is up, a frame or so after the gun is made
+		if ( !Renderer.IsValid() || Renderer.Sequence is null ) return;
 
 		// A one-off (equip, fire, reload) runs to its end, then the gun settles back to the aim or the sights
 		if ( once && Renderer.Sequence.IsFinished && Weapon is not { IsReloading: true } ) Play( Idle, false );
