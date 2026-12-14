@@ -456,7 +456,7 @@ static class Program
 					if ( parts.Length > 1 && !edid.Contains( parts[1], StringComparison.OrdinalIgnoreCase ) ) continue;
 					if ( shown++ >= (Environment.GetEnvironmentVariable( "RECORDS_MAX" ) is { } mx ? int.Parse( mx ) : 4) ) break;
 					var fields = (List<(string, byte[])>)Get( rec, "Fields" );
-					Console.WriteLine( $"  {parts[0]} {edid} {(uint)Get( rec, "FormId" ):x8}: " + string.Join( " ", fields.Select( f => f.Item2.Length <= 24 ? $"{f.Item1.Replace( "\0", "0" )}[{BitConverter.ToString( f.Item2 )}]" : $"{f.Item1.Replace( "\0", "0" )}({f.Item2.Length})" ) ) );
+					Console.WriteLine( $"  {parts[0]} {edid} {(uint)Get( rec, "FormId" ):x8}: " + string.Join( " ", fields.Select( f => f.Item2.Length > 1 && f.Item2[^1] == 0 && f.Item2[..^1].All( c => c >= 32 && c < 127 ) ? $"{f.Item1.Replace( "\0", "0" )}'{System.Text.Encoding.ASCII.GetString( f.Item2, 0, f.Item2.Length - 1 )}'" : f.Item2.Length <= 24 ? $"{f.Item1.Replace( "\0", "0" )}[{BitConverter.ToString( f.Item2 )}]" : $"{f.Item1.Replace( "\0", "0" )}({f.Item2.Length})" ) ) );
 					if ( parts[0] == "IMAD" && asm.GetType( "Fallout.ImageGrade", true ).GetMethod( "FromModifier", BF ) is { } fromModifier )
 						Console.WriteLine( $"     grade: {fromModifier.Invoke( null, new object[] { rec } )}" );
 					if ( parts[0] == "IMAD" && Environment.GetEnvironmentVariable( "IMAD_TRACKS" ) is { Length: > 0 } )

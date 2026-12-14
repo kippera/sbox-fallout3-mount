@@ -30,7 +30,11 @@ internal readonly record struct WeaponStats( string Name, int AnimType, float Da
 /// animations, and how it fights from its record. Speeds are how far the walk and run animations carry the
 /// creature, the way the game moves them.
 /// </summary>
-internal sealed class CreaturePrefab( string modelPath, string skeleton, float size, CreatureStats stats ) : ResourceLoader<GameMount>
+/// <param name="clips">The animations its model was baked with, when they were picked (a person's) rather than all of its folder's.</param>
+/// <param name="armed">For an NPC that fights with a weapon in hand (people, super mutants): the pieces merged onto its
+/// skeleton, the weapon it holds and its side.</param>
+internal sealed class CreaturePrefab( string modelPath, string skeleton, float size, CreatureStats stats,
+	IReadOnlyList<CreatureLoader.Clip> clips = null, ArmedBody armed = null ) : ResourceLoader<GameMount>
 {
 	protected override object Load()
 	{
@@ -38,8 +42,11 @@ internal sealed class CreaturePrefab( string modelPath, string skeleton, float s
 
 		var folder = skeleton[..Math.Max( skeleton.LastIndexOf( '\\' ), 0 )];
 		var animations = new Dictionary<string, string>( StringComparer.OrdinalIgnoreCase );
-		foreach ( var file in Host.FilesUnder( folder, ".kf" ) )
-			animations[System.IO.Path.ChangeExtension( file[(folder.Length + 1)..], null ).Replace( '\\', '_' ).ToLowerInvariant()] = file;
+		if ( clips is not null )
+			foreach ( var clip in clips ) animations[clip.Name] = clip.File;
+		else
+			foreach ( var file in Host.FilesUnder( folder, ".kf" ) )
+				animations[System.IO.Path.ChangeExtension( file[(folder.Length + 1)..], null ).Replace( '\\', '_' ).ToLowerInvariant()] = file;
 
 		// The plain version of a motion, or the one filed under locomotion
 		string Find( string name ) =>
@@ -56,10 +63,13 @@ internal sealed class CreaturePrefab( string modelPath, string skeleton, float s
 		if ( walk is null ) walkSpeed = runSpeed * 0.5f;
 		if ( runSpeed < walkSpeed ) runSpeed = walkSpeed;
 
-		var bounds = model.Bounds;
+		// A person's skeleton has no body of its own to measure: they stand as tall as a person
+		float scale = armed?.Height ?? 1f;
+		var bounds = armed is { Human: true } ? new BBox( new Vector3( -14f, -14f, 0f ), new Vector3( 14f, 14f, 70f ) * scale ) : model.Bounds;
 		var title = stats.Title;
+		var preview = armed is { Human: true, Parts.Count: > 0 } ? armed.Parts[^1].Path : modelPath;
 		var builder = new PrefabBuilder().WithName( Path ).WithMetadata( "Title", title )
-			.WithMetadata( "Group", Host.Title ).WithMetadata( "PreviewModel", modelPath );
+			.WithMetadata( "Group", Host.Title ).WithMetadata( "PreviewModel", preview );
 
 		using ( builder.Scope() )
 		{
@@ -115,9 +125,11 @@ internal sealed class CreaturePrefab( string modelPath, string skeleton, float s
 			// Ease from one motion into the next, as the game blends them, rather than snapping
 			renderer.Sequence.Blending = true;
 
+			if ( armed is not null ) Arm( go, visual, renderer, scale );
+
 			var creature = go.AddComponent<CreatureNpc>();
 			creature.DisplayName = title;
-			creature.Faction = Factions.Monster;
+			creature.Faction = armed is { Human: true } ? (armed.Hostile ? Factions.Enemy : Factions.Citizen) : Factions.Monster;
 			creature.Renderer = renderer;
 			creature.CorpseModel = modelPath;
 			creature.Health = creature.MaxHealth = Math.Max( stats.Health, 1 );
@@ -137,6 +149,33 @@ internal sealed class CreaturePrefab( string modelPath, string skeleton, float s
 		}
 
 		return builder.Create();
+	}
+
+	/// <summary>
+	/// A person's body, head, hair and clothes, each its own model following the skeleton's bones (they share them,
+	/// so the clothes move with the walk), and the weapon in its hand.
+	/// </summary>
+	void Arm( GameObject go, GameObject visual, SkinnedModelRenderer renderer, float scale )
+	{
+		visual.LocalScale = scale;
+		foreach ( var part in armed.Parts )
+		{
+			if ( Model.Load( part.Path ) is not { IsError: false } piece ) continue;
+			var worn = new GameObject( visual, true, System.IO.Path.GetFileNameWithoutExtension( part.Path ) );
+			var pieceRenderer = worn.AddComponent<SkinnedModelRenderer>();
+			pieceRenderer.Model = piece;
+			pieceRenderer.UseAnimGraph = false;
+			pieceRenderer.BoneMergeTarget = renderer;
+			pieceRenderer.Tint = part.Tint;
+		}
+
+		if ( !string.IsNullOrEmpty( armed.WeaponModel ) && Model.Load( armed.WeaponModel ) is { IsError: false } gun )
+		{
+			var held = new GameObject( go, true, "Held weapon" );
+			held.LocalScale = scale;
+			held.AddComponent<ModelRenderer>().Model = gun;
+			held.AddComponent<HeldItem>().Body = renderer;
+		}
 	}
 
 	/// <summary>

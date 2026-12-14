@@ -121,6 +121,7 @@ public sealed partial class GameMount : BaseGameMount
 		AddSoundFiles( context );
 		OpenMasters();
 		AddCreatures( context );
+		AddHumans( context );
 		AddWeapons( context );
 		AddItems( context );
 		AddCells( context );
@@ -158,15 +159,25 @@ public sealed partial class GameMount : BaseGameMount
 				float size = record.Field( "BNAM" ) is { Length: >= 4 } scale ? BitConverter.ToSingle( scale, 0 ) : 1f;
 				if ( !float.IsFinite( size ) || size <= 0.01f ) size = 1f;
 
-				var key = $"{skeleton}|{string.Join( "|", parts.Order( StringComparer.OrdinalIgnoreCase ) )}|{size:0.00}";
+				// Super mutants (creature type 4) fight as people do, with the weapon they carry in hand; all but the
+				// behemoth, which swings its own hydrant. Each weapon they come with is its own entry.
+				WeaponStats? held = null;
+				string heldModel = null;
+				if ( record.Field( "DATA" ) is { Length: >= 1 } kind && kind[0] == 4 && !skeleton.Contains( "behemoth", StringComparison.OrdinalIgnoreCase ) )
+					foreach ( var (itemFile, item) in Inventory( master, record, record.FormId ) )
+						if ( item.Type == "WEAP" && ReadWeapon( itemFile, item ) is { Prefix: not null } weapon ) { held = weapon; heldModel = StaticModelPath( item.String( "MODL" ) ); break; }
+
+				var key = $"{skeleton}|{string.Join( "|", parts.Order( StringComparer.OrdinalIgnoreCase ) )}|{size:0.00}|{held?.Name}";
 				if ( !seen.Add( key ) ) continue;
 
 				// Name it after the creature, falling back to its editor id when the name is taken
 				var title = record.String( "FULL" ) is { Length: > 0 } full ? full : record.String( "EDID" ) ?? $"{record.FormId:x8}";
+				if ( held is { } shown ) title = $"{title} ({shown.Name})";
 				var name = Slug( title );
 				if ( !names.Add( name ) ) { name = Slug( record.String( "EDID" ) ?? $"{record.FormId:x8}" ); names.Add( name ); }
 
-				context.Add( ResourceType.Model, $"creatures/{name}", new CreatureLoader( skeleton, parts.ToArray(), size ) );
+				var armedClips = held is { } armedWith ? ArmedClips( skeleton, armedWith.Prefix ) : null;
+				context.Add( ResourceType.Model, $"creatures/{name}", new CreatureLoader( skeleton, parts.ToArray(), size, true, armedClips ) );
 
 				// And as an NPC, fighting the way its record says
 				var data = record.Field( "DATA" );
@@ -182,11 +193,26 @@ public sealed partial class GameMount : BaseGameMount
 					Weapons( master, record ),
 					CreatureSounds( master, record ),
 					VoiceFolder( master, record ) );
-				var npc = new CreaturePrefab( $"mount://fallout3/creatures/{name}.vmdl", skeleton, size, stats );
+				var npc = new CreaturePrefab( $"mount://fallout3/creatures/{name}.vmdl", skeleton, size, stats, armedClips,
+					held is null ? null : new ArmedBody( [], heldModel, true, 1f, false ) );
 				npc.Tags.Add( "npc" );
 				context.Add( ResourceType.PrefabFile, $"npcs/{name}.prefab", npc );
 			}
 		}
+	}
+
+	/// <summary>
+	/// Every animation of a creature's folder, as it bakes them all, with its walk and run carrying the weapon's
+	/// raised pose (its "aim") on the upper body, as a super mutant walks with a rifle up.
+	/// </summary>
+	List<CreatureLoader.Clip> ArmedClips( string skeleton, string prefix )
+	{
+		var folder = skeleton[..Math.Max( skeleton.LastIndexOf( '\\' ), 0 )];
+		var clips = FilesUnder( folder, ".kf" ).OrderBy( f => f, StringComparer.OrdinalIgnoreCase )
+			.Select( f => new CreatureLoader.Clip( System.IO.Path.ChangeExtension( f[(folder.Length + 1)..], null ).Replace( '\\', '_' ).ToLowerInvariant(), f ) ).ToList();
+		var aim = clips.FirstOrDefault( c => c.Name == $"{prefix}aim" || c.Name.EndsWith( $"_{prefix}aim" ) )?.File;
+		if ( aim is null ) return clips;
+		return clips.Select( c => c.Name is "mtforward" or "mtfastforward" or "locomotion_mtforward" or "locomotion_mtfastforward" ? c with { Overlay = aim } : c ).ToList();
 	}
 
 	/// <summary>
@@ -197,12 +223,9 @@ public sealed partial class GameMount : BaseGameMount
 	WeaponStats[] Weapons( EsmFile file, EsmRecord creature )
 	{
 		var list = new List<WeaponStats>();
-		foreach ( var (type, data) in creature.Fields )
-		{
-			if ( type != "CNTO" || data.Length < 4 ) continue;
-			if ( Form( file, BitConverter.ToUInt32( data, 0 ) ) is not { Record.Type: "WEAP" } weaponForm ) continue;
-			if ( ReadWeapon( weaponForm.File, weaponForm.Record ) is { } stats ) list.Add( stats );
-		}
+		// Leveled lists (a super mutant's "some rifle") give one of theirs, the same one every time for this creature
+		foreach ( var (itemFile, item) in Inventory( file, creature, creature.FormId ) )
+			if ( item.Type == "WEAP" && ReadWeapon( itemFile, item ) is { } stats ) list.Add( stats );
 		return list.ToArray();
 	}
 
@@ -542,6 +565,8 @@ public sealed partial class GameMount : BaseGameMount
 		"VTYP",
 		// Weather regions and the image spaces their weathers grade the view with
 		"REGN", "IMGS", "IMAD",
+		// People: their races, hair, eyes and head parts, clothes, factions, and the leveled lists that pick them
+		"NPC_", "RACE", "HAIR", "EYES", "HDPT", "ARMO", "FACT", "LVLN", "LVLI", "LVLC",
 		// Landscape textures, and the climate, weather and water the worlds name
 		"LTEX", "TXST", "CLMT", "WTHR", "WATR"];
 

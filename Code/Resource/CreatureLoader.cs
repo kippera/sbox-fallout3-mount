@@ -9,16 +9,30 @@ namespace Fallout;
 /// <param name="size">The creature record's base scale: some skeletons are built larger than the creature appears.</param>
 /// <param name="ragdoll">Without it, the creature has no physics: the living NPC uses that, so the engine never knocks it
 /// down into a ragdoll it can't get up from, and only becomes the ragdoll when it dies.</param>
-internal sealed class CreatureLoader( string skeleton, string[] parts, float size = 1f, bool ragdoll = true ) : ResourceLoader<GameMount>
+/// <param name="clips">The animations to bake, by name: null bakes every .kf under the skeleton's folder. A human's
+/// clips are picked from its thousands, and walks with a weapon raised are made from two (see <see cref="Clip"/>).</param>
+/// <param name="texture">A texture that replaces each piece's own (a race's skin on the shared body).</param>
+internal sealed class CreatureLoader( string skeleton, string[] parts, float size = 1f, bool ragdoll = true,
+	IReadOnlyList<CreatureLoader.Clip> clips = null, string texture = null, bool animate = true, string hiddenShape = null ) : ResourceLoader<GameMount>
 {
+	/// <summary>
+	/// An animation to bake: <see cref="File"/>, with <see cref="Overlay"/>'s upper body (spine, arms, head, weapon)
+	/// over it when given, as the game plays a raised weapon over a walk.
+	/// </summary>
+	internal sealed record Clip( string Name, string File, string Overlay = null );
+
 	/// <summary>"living.vmdl" below a creature is the same creature without its ragdoll.</summary>
 	protected override ResourceLoader ResolveChild( string name, out ResourceType type )
 	{
 		type = ResourceType.Model;
 		return ragdoll && name.Equals( "living.vmdl", StringComparison.OrdinalIgnoreCase )
-			? new CreatureLoader( skeleton, parts, size, false ) { Flags = ResourceFlags.DeveloperOnly }
+			? new CreatureLoader( skeleton, parts, size, false, clips, texture, animate, hiddenShape ) { Flags = ResourceFlags.DeveloperOnly }
 			: null;
 	}
+
+	/// <summary>A part named from the skeleton's folder ("upperbody.nif"), or a full path ("meshes\armor\...").</summary>
+	static string PartFile( string folder, string part ) =>
+		part.StartsWith( "meshes\\", StringComparison.OrdinalIgnoreCase ) ? part : $"{folder}\\{part}";
 
 	struct Vertex
 	{
@@ -79,12 +93,19 @@ internal sealed class CreatureLoader( string skeleton, string[] parts, float siz
 		{
 			// Effects (a robot's jet flame) are animated cards the game draws specially; left out for now
 			if ( part.StartsWith( "fx", StringComparison.OrdinalIgnoreCase ) ) continue;
-			var file = $"{folder}\\{part}";
+			var file = PartFile( folder, part );
 			if ( !Host.Exists( file ) ) continue;
 			AddPart( builder, new Nif( Host.Read( file ) ), bones, byName, ref bounds );
 		}
 
-		if ( bounds.Mins.x > bounds.Maxs.x ) throw new InvalidDataException( $"{skeleton} has no body parts to draw" );
+		// A skeleton made to carry other models' pieces (a human's body, clothes and head, merged onto its bones) has
+		// none of its own; it stands as tall as a person
+		if ( bounds.Mins.x > bounds.Maxs.x )
+		{
+			if ( parts.Length > 0 ) throw new InvalidDataException( $"{skeleton} has no body parts to draw" );
+			bounds = new BBox( new Vector3( -16f, -16f, 0f ), new Vector3( 16f, 16f, 72f ) );
+			builder.WithViewBounds( bounds );
+		}
 
 		// A hovering robot (an eyebot, a Mister Gutsy) has nothing below its body down to the ground it hovers over.
 		// Its bounds reach the ground anyway: things placing it by its bounds (the spawn menu sets the lowest point on
@@ -92,7 +113,7 @@ internal sealed class CreatureLoader( string skeleton, string[] parts, float siz
 		if ( bounds.Mins.z > 0f ) builder.WithViewBounds( new BBox( bounds.Mins.WithZ( 0f ), bounds.Maxs ) );
 
 		if ( ragdoll ) AddRagdoll( builder, nif, bones );
-		AddAnimations( builder, bones, folder );
+		if ( animate ) AddAnimations( builder, bones, folder );
 		return builder.Create();
 	}
 
@@ -120,7 +141,8 @@ internal sealed class CreatureLoader( string skeleton, string[] parts, float siz
 			var type = part.TypeOf( block );
 			if ( depth > 128 || (!Nif.IsNode( type ) && !Nif.IsShape( type )) || type == "RootCollisionNode" ) return;
 			var o = part.ReadObject( block, out int data, out int skin );
-			if ( o.Hidden ) return;
+			// Hair has a shape for under a hat and one for without: the one that doesn't apply stays out
+			if ( o.Hidden || (hiddenShape is not null && string.Equals( o.Name, hiddenShape, StringComparison.OrdinalIgnoreCase )) ) return;
 			var placement = parent.Then( o.Local );
 			placements[block] = (placement, o.Name);
 
@@ -183,6 +205,7 @@ internal sealed class CreatureLoader( string skeleton, string[] parts, float siz
 			}
 
 			var surface = part.ReadSurface( o.Properties );
+			if ( !string.IsNullOrEmpty( texture ) && !string.IsNullOrEmpty( surface.Diffuse ) ) surface = surface with { Diffuse = texture };
 			var material = Host.GetMaterial( surface );
 
 			var vertices = new Vertex[count];
@@ -233,6 +256,8 @@ internal sealed class CreatureLoader( string skeleton, string[] parts, float siz
 		var frame = new Transform[bones.Count];
 		var rest = bones.Select( b => LocalTransform( b.Local ) ).ToArray();
 		var files = Host.FilesUnder( folder, ".kf" ).OrderBy( f => f, StringComparer.OrdinalIgnoreCase ).ToList();
+		var bake = clips ?? files.Select( f => new Clip( System.IO.Path.ChangeExtension( f[(folder.Length + 1)..], null ).Replace( '\\', '_' ).ToLowerInvariant(), f ) ).ToList();
+		if ( clips is not null ) files = clips.Select( c => c.File ).ToList();
 
 		// Many animations (weapon aims and attacks, recoils) only move some bones: the game plays them over what the
 		// creature is already doing. Baked on their own, the bones they leave out take the idle's first pose, not the
@@ -266,38 +291,48 @@ internal sealed class CreatureLoader( string skeleton, string[] parts, float siz
 			}
 		}
 
-		foreach ( var file in files )
+		var read = new Dictionary<string, Sequence>( StringComparer.OrdinalIgnoreCase );
+		Sequence Read( string file )
 		{
-			Sequence sequence;
-			try
-			{
-				sequence = NifAnimation.Read( new Nif( Host.Read( file ) ) );
-			}
-			catch ( Exception e )
-			{
-				Log.Warning( e, $"Couldn't read animation {file}" );
-				continue;
-			}
+			if ( file is null ) return null;
+			if ( read.TryGetValue( file, out var known ) ) return known;
+			try { known = NifAnimation.Read( new Nif( Host.Read( file ) ) ); }
+			catch ( Exception e ) { Log.Warning( e, $"Couldn't read animation {file}" ); }
+			return read[file] = known;
+		}
+
+		foreach ( var (name, file, overlayFile) in bake )
+		{
+			var sequence = Read( file );
 			if ( sequence is null || sequence.Tracks.Count == 0 ) continue;
 
-			var name = System.IO.Path.ChangeExtension( file[(folder.Length + 1)..], null ).Replace( '\\', '_' ).ToLowerInvariant();
 			float length = MathF.Max( sequence.Stop - sequence.Start, 0f );
 			int frames = Math.Max( 2, (int)MathF.Round( length * FrameRate ) + 1 );
 
 			var tracks = new Track[bones.Count];
 			for ( int b = 0; b < bones.Count; b++ ) sequence.Tracks.TryGetValue( bones[b].Name, out tracks[b] );
 
+			// The raised weapon's upper body over the walk's legs: each upper bone plays the overlay, looped over the
+			// walk's length (an aim is a held pose a second or two long)
+			var overlay = Read( overlayFile );
+			var overlaid = new bool[bones.Count];
+			if ( overlay is not null )
+				for ( int b = 0; b < bones.Count; b++ )
+					if ( !LowerBody( bones[b].Name ) && overlay.Tracks.TryGetValue( bones[b].Name, out var upper ) ) { tracks[b] = upper; overlaid[b] = true; }
+			float overlayLength = overlay is null ? 0f : MathF.Max( overlay.Stop - overlay.Start, 0.001f );
+
 			var grounded = GroundedRoot( sequence, bones );
 			var clip = builder.AddAnimation( name, FrameRate ).WithLooping( sequence.Cycle == 0 );
 			for ( int f = 0; f < frames; f++ )
 			{
 				float time = sequence.Start + length * f / (frames - 1);
+				float overlayTime = overlay is null ? 0f : overlay.Start + (length * f / (frames - 1)) % overlayLength;
 				for ( int b = 0; b < bones.Count; b++ )
 				{
 					frame[b] = grounded is { } g && g.Index == b ? g.Transform : rest[b];
 					if ( tracks[b] is not { } track ) continue;
 
-					var (position, rotation) = track.Sample( time );
+					var (position, rotation) = track.Sample( overlaid[b] ? overlayTime : time );
 					if ( position is { } p )
 					{
 						if ( string.Equals( bones[b].Name, sequence.AccumRoot, StringComparison.OrdinalIgnoreCase ) )
@@ -310,6 +345,13 @@ internal sealed class CreatureLoader( string skeleton, string[] parts, float siz
 			}
 		}
 	}
+
+	/// <summary>The bones a walk keeps when a raised weapon's pose is laid over it: the root, hips and legs.</summary>
+	static bool LowerBody( string bone ) =>
+		bone.Equals( "Bip01", StringComparison.OrdinalIgnoreCase ) || bone.Contains( "NonAccum", StringComparison.OrdinalIgnoreCase )
+		|| bone.Contains( "Pelvis", StringComparison.OrdinalIgnoreCase ) || bone.Contains( "Thigh", StringComparison.OrdinalIgnoreCase )
+		|| bone.Contains( "Calf", StringComparison.OrdinalIgnoreCase ) || bone.Contains( "Foot", StringComparison.OrdinalIgnoreCase )
+		|| bone.Contains( "Toe", StringComparison.OrdinalIgnoreCase );
 
 	/// <summary>
 	/// Where the root bone stands while an animation that poses the body through "Bip01 NonAccum" plays without moving
