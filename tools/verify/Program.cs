@@ -603,7 +603,8 @@ static class Program
 		Console.WriteLine( $"world load doors {worldDoors.Count}: to an interior {toInterior}, to the same world {toSameWorld}, to another world {toOtherWorld}, unresolved {nowhere}" );
 		Console.WriteLine( $"  Wasteland -> interior {wastelandToInterior}, interior -> Wasteland {interiorToWasteland}; interior doors into any world {interiorToWorlds}" );
 
-		if ( !worlds.TryGetValue( 0x3C, out var wasteland ) || !persistentRefs.TryGetValue( 0x3C, out var outer ) ) return;
+		uint focusWorld = Environment.GetEnvironmentVariable( "WORLD" ) is { Length: > 0 } wid ? Convert.ToUInt32( wid, 16 ) : 0x3Cu;
+		if ( !worlds.TryGetValue( focusWorld, out var wasteland ) || !persistentRefs.TryGetValue( focusWorld, out var outer ) ) return;
 		var cells = (IDictionary)Get( wasteland, "Cells" );
 		{
 			float lodWater = (float)Get( wasteland, "LodWaterHeight" ), defWater = (float)Get( wasteland, "DefaultWater" );

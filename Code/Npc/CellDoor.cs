@@ -112,8 +112,41 @@ public sealed class CellDoor : Component, Component.IPressable
 
 		GameMount.Current.Play( OpenSound, GameObject );
 		CellArrival.Pending = (scene, ArrivalPosition, ArrivalYaw);
-		Game.ChangeScene( scene );
+		// Changed on the door's next update, not inside the press: the player's own update is still running then, and
+		// finishing it in a scene being torn down threw in its eye placement
+		travelTo = scene;
 		return true;
+	}
+
+	string travelTo;
+	int dressingSearches;
+	TimeSince sinceDressingSearch;
+
+	/// <summary>
+	/// A load door the game places inside other models at its own spot (Megaton's gate: the gate house, the gate
+	/// leaves and the door all at one place): those pass a press on to the door, as the game picks the door through
+	/// them. Looked for a few times, as the cell's other models stream in around it.
+	/// </summary>
+	void FindDressing()
+	{
+		if ( !LoadDoor || dressingSearches >= 8 || sinceDressingSearch < 0.75f ) return;
+		sinceDressingSearch = 0;
+		dressingSearches++;
+		foreach ( var other in Scene.FindInPhysics( new Sphere( WorldPosition, 64f ) ) )
+		{
+			if ( other == GameObject || other.WorldPosition.Distance( WorldPosition ) > 2f ) continue;
+			if ( other.Components.GetAll<IPressable>().Any() ) continue;
+			other.AddComponent<DoorDressing>().Door = this;
+		}
+	}
+
+	protected override void OnUpdate()
+	{
+		FindDressing();
+		if ( travelTo is null ) return;
+		var scene = travelTo;
+		travelTo = null;
+		Game.ChangeScene( scene );
 	}
 }
 
@@ -162,4 +195,14 @@ public sealed class CellArrival : Component
 
 		if ( sinceStart > 1.5f ) arrival = null;
 	}
+}
+
+/// <summary>A model standing where a load door does (a gate around it): using it uses the door.</summary>
+public sealed class DoorDressing : Component, Component.IPressable
+{
+	[Property] public CellDoor Door { get; set; }
+
+	IPressable.Tooltip? IPressable.GetTooltip( IPressable.Event e ) => Door.IsValid() ? ((IPressable)Door).GetTooltip( e ) : null;
+
+	bool IPressable.Press( IPressable.Event e ) => Door.IsValid() && ((IPressable)Door).Press( e );
 }
