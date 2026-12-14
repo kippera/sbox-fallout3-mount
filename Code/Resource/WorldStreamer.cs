@@ -390,7 +390,8 @@ public sealed class WorldStreamer : Component
 			slot.MaxHeight = mesh.MaxHeight;
 		}
 		world.Cells.TryGetValue( (slot.X, slot.Y), out var cell );
-		WorldEnvironment.AddCellWater( root, world, cell, slot.X, slot.Y, slot.MinHeight );
+		// A cell without land (open sea) lies at the world's default land height, under its default water
+		WorldEnvironment.AddCellWater( root, world, cell, slot.X, slot.Y, slot.MinHeight ?? world.DefaultLand );
 		if ( mesh is null ) return;
 
 		Model model;

@@ -750,6 +750,25 @@ static class Program
 				if ( Math.Abs( w - h ) < 64f ) { atLod++; waterBlocks.Add( ((int)Math.Floor( (int)Get( e.Value, "X" ) / 4f ), (int)Math.Floor( (int)Get( e.Value, "Y" ) / 4f )) ); }
 			}
 			Console.WriteLine( $"  distant water: LOD height {lodWater}, default {defWater}; cells with water {withWater}, at the LOD height {atLod}, blocks {waterBlocks.Count}" );
+			int noWater = 0, unset = 0;
+			var heights = new SortedDictionary<float, int>();
+			foreach ( DictionaryEntry e in cells )
+			{
+				var wh = (float?)Get( e.Value, "WaterHeight" );
+				if ( wh is null ) unset++;
+				else if ( !float.IsFinite( wh.Value ) || Math.Abs( wh.Value ) > 1e30f ) noWater++;
+				else heights[MathF.Round( wh.Value )] = heights.GetValueOrDefault( MathF.Round( wh.Value ) ) + 1;
+			}
+			var flagged = new Dictionary<string, int>();
+			foreach ( DictionaryEntry e in cells )
+			{
+				var wh = (float?)Get( e.Value, "WaterHeight" );
+				var kind = wh is null ? "unset" : !float.IsFinite( wh.Value ) || Math.Abs( wh.Value ) > 1e30f ? "max" : "own";
+				var key = $"{kind}/{Get( e.Value, "HasWater" ) ?? "?"}";
+				flagged[key] = flagged.GetValueOrDefault( key ) + 1;
+			}
+			Console.WriteLine( "  XCLW/has-water: " + string.Join( ", ", flagged.Select( k => $"{k.Key} {k.Value}" ) ) );
+			Console.WriteLine( $"  cells {cells.Count}: no XCLW {unset}, explicit no water {noWater}; heights " + string.Join( ", ", heights.OrderByDescending( k => k.Value ).Take( 8 ).Select( k => $"{k.Key}x{k.Value}" ) ) );
 		}
 
 		if ( Environment.GetEnvironmentVariable( "LANDCELL" ) is { Length: > 0 } lc )
@@ -1487,6 +1506,43 @@ static class Program
 		if ( Environment.GetEnvironmentVariable( "LIST_FILES" ) is { Length: > 0 } listing )
 		{
 			foreach ( var k in files.Keys.Where( k => listing.Split( '|' ).All( part => k.Contains( part, StringComparison.OrdinalIgnoreCase ) ) ) ) Console.WriteLine( "file " + k );
+			return 0;
+		}
+
+		// WEAPONS=1: every weapon record, sorted by whether the mount makes it a player weapon, and why not
+		if ( Environment.GetEnvironmentVariable( "WEAPONS" ) is { Length: > 0 } )
+		{
+			var esmT = asm.GetType( "Fallout.Formats.EsmFile", true );
+			var recT = asm.GetType( "Fallout.Formats.EsmRecord", true );
+			var mastersF = (string[])asm.GetType( "Fallout.GameMount", true ).GetField( "Masters", BF ).GetValue( null );
+			var reasons = new Dictionary<string, List<string>>();
+			foreach ( var master in mastersF )
+			{
+				var path = Path.Combine( game, "Data", master );
+				if ( !File.Exists( path ) ) continue;
+				var esm = Activator.CreateInstance( esmT, BF, null, new object[] { File.OpenRead( path ), master, mastersF }, null );
+				var recs = ((IList)esmT.GetMethod( "ReadTopGroups" ).Invoke( esm, new object[] { new HashSet<string> { "WEAP", "STAT" } } )).Cast<object>().ToList();
+				string S( object r, string f ) => (string)recT.GetMethod( "String" ).Invoke( r, new object[] { f } );
+				byte[] Fd( object r, string f ) => (byte[])recT.GetMethod( "Field" ).Invoke( r, new object[] { f } );
+				var stats = recs.Where( r => (string)recT.GetField( "Type" ).GetValue( r ) == "STAT" ).ToDictionary( r => (uint)recT.GetField( "FormId" ).GetValue( r ) & 0xFFFFFF, r => r );
+				foreach ( var r in recs.Where( r => (string)recT.GetField( "Type" ).GetValue( r ) == "WEAP" ) )
+				{
+					var dn = Fd( r, "DNAM" ); var data = Fd( r, "DATA" );
+					string reason;
+					if ( dn is not { Length: >= 68 } || data is not { Length: >= 15 } ) reason = $"short DNAM/DATA ({dn?.Length}/{data?.Length})";
+					else if ( (dn[12] & 0xA0) != 0 ) reason = $"flags {dn[12]:x2}";
+					else
+					{
+						string fp = Fd( r, "WNAM" ) is { Length: >= 4 } wn && stats.TryGetValue( BitConverter.ToUInt32( wn ) & 0xFFFFFF, out var st ) ? S( st, "MODL" ) : null;
+						fp ??= S( r, "MODL" );
+						var file = $"meshes\\{(fp ?? "").TrimStart( '\\' )}";
+						reason = files.ContainsKey( file ) ? "ok" : $"no first-person model ({fp})";
+					}
+					if ( !reasons.TryGetValue( reason.Split( ' ' )[0] + (reason.StartsWith( "flags" ) ? " " + reason : ""), out var list ) ) reasons[reason.Split( ' ' )[0] + (reason.StartsWith( "flags" ) ? " " + reason : "")] = list = new();
+					list.Add( $"{S( r, "EDID" )} '{S( r, "FULL" )}' {(reason.StartsWith( "no" ) ? reason : "")}" );
+				}
+			}
+			foreach ( var (k, v) in reasons ) Console.WriteLine( $"  {k}: {v.Count}: " + string.Join( "; ", v.Take( 12 ) ) );
 			return 0;
 		}
 

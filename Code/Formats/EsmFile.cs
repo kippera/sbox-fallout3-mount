@@ -26,6 +26,9 @@ sealed class CellEntry
 	/// </summary>
 	public float? WaterHeight;
 
+	/// <summary>The cell's "has water" flag (CELL DATA 0x2); null when the record doesn't say.</summary>
+	public bool? HasWater;
+
 	/// <summary>The cell's own water type (XCWT, global WATR); 0 to use the world's.</summary>
 	public uint WaterType;
 	public string EditorId;
@@ -55,6 +58,7 @@ sealed class CellEntry
 		if ( newer.Lighting is not null ) Lighting = newer.Lighting;
 		if ( newer.AcousticSpace != 0 ) AcousticSpace = newer.AcousticSpace;
 		if ( newer.WaterHeight is not null ) WaterHeight = newer.WaterHeight;
+		if ( newer.HasWater is not null ) HasWater = newer.HasWater;
 		if ( newer.WaterType != 0 ) WaterType = newer.WaterType;
 		if ( !newer.HasChildren ) return;
 		File = newer.File;
@@ -479,6 +483,8 @@ sealed class EsmFile : IDisposable
 		}
 		if ( record.Field( "XCLW" ) is { Length: >= 4 } xclw ) cell.WaterHeight = BinaryPrimitives.ReadSingleLittleEndian( xclw );
 		if ( record.Field( "XCWT" ) is { Length: >= 4 } xcwt ) cell.WaterType = Global( BinaryPrimitives.ReadUInt32LittleEndian( xcwt ) );
+		// DATA flags: 0x2 has water
+		if ( record.Field( "DATA" ) is { Length: >= 1 } flags ) cell.HasWater = (flags[0] & 0x2) != 0;
 	}
 
 	static readonly HashSet<string> LandTypes = ["LAND"];

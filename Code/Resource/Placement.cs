@@ -62,6 +62,16 @@ internal static class Placement
 		if ( kind is null || !go.IsValid() || GameMount.Current is not { } mount ) return;
 		if ( kind == FalloutItem.ItemKind.Weapon && mount.WeaponPrefab( record ) is null ) return;
 
+		// Something to aim the use button at: an item model without a physics shape of its own (many of the game's
+		// guns) got no collider, and couldn't be taken
+		if ( go.GetComponent<ModelRenderer>() is { Model: { } shown } && shown.Physics is not { Parts.Count: > 0 } && go.GetComponent<Collider>() is null )
+		{
+			var box = go.AddComponent<BoxCollider>();
+			box.Center = shown.Bounds.Center;
+			box.Scale = shown.Bounds.Size.ComponentMax( 2f );
+			box.Static = true;
+		}
+
 		var item = go.AddComponent<FalloutItem>();
 		item.Kind = kind.Value;
 		item.Record = record;

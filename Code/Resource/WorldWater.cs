@@ -12,7 +12,7 @@ internal static class WorldWater
 	/// <summary>Game units of water drawn below the surface, so swimming and the underwater look work in deep spots.</summary>
 	const float Depth = 2000f;
 
-	/// <summary>XCLW at or above this (the game writes float.MaxValue) means the cell explicitly has no water.</summary>
+	/// <summary>XCLW at or above this (the game writes float.MaxValue) means the world's default water height.</summary>
 	const float NoWater = 1e30f;
 
 	/// <summary>Whether water uses the game's opacity and lets the scene under it show (costly: see <see cref="MaterialFor"/>).</summary>
@@ -53,8 +53,9 @@ internal static class WorldWater
 	/// </summary>
 	static float? Height( WorldEntry world, CellEntry cell, float? minLandHeight )
 	{
-		if ( cell.WaterHeight is { } own )
-			return float.IsFinite( own ) && own < NoWater && own > -NoWater ? own : null;
+		// The game writes the largest float for "the world's default height", as with no XCLW at all: not "no water"
+		// (every cell of Point Lookout has it, and its sea is the default water)
+		if ( cell.WaterHeight is { } own && float.IsFinite( own ) && own < NoWater && own > -NoWater ) return own;
 
 		if ( minLandHeight is { } lowest && lowest < world.DefaultWater ) return world.DefaultWater;
 		return null;
