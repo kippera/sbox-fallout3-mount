@@ -155,6 +155,44 @@ public sealed class FalloutGun : BaseCombatWeapon
 
 	public override void SecondaryAttack() { }
 
+	/// <summary>The game's HUD colour (its default green).</summary>
+	static readonly Color HudColour = new Color32( 26, 255, 128, 255 );
+
+	/// <summary>
+	/// The game's crosshair: its two chevrons, in the HUD colour, as far apart as the gun's spread reaches on screen
+	/// (a hunting rifle's close together, a shotgun's wide). Gone while aiming down the sights, as in the game.
+	/// </summary>
+	public override void DrawCrosshair( Painter painter, Vector2 center )
+	{
+		if ( Aiming ) return;
+		if ( GameMount.Current?.CrosshairTexture() is not { } texture )
+		{
+			base.DrawCrosshair( painter, center );
+			return;
+		}
+
+		float scale = Screen.Height / 720f;
+		var size = new Vector2( texture.Width, texture.Height ) * scale;
+
+		// The cone the next shot can stray within, as pixels from the centre
+		float fov = (Scene.Camera?.FieldOfView ?? 90f) * MathF.PI / 180f;
+		float spread = MathF.Min( Gun?.Spread ?? 0f, 20f ) * 0.6f * 0.5f * MathF.PI / 180f;
+		float apart = MathF.Tan( spread ) / MathF.Tan( fov * 0.5f ) * (Screen.Width * 0.5f);
+
+		var colour = HudColour.WithAlpha( 0.9f );
+		float top = center.y - size.y * 0.5f;
+		// Each chevron is its half of the texture, drawn moved out by the spread
+		foreach ( float side in new[] { -1f, 1f } )
+		{
+			float offset = side * apart;
+			var whole = new Rect( new Vector2( center.x + offset - size.x * 0.5f, top ), size );
+			var half = new Rect( new Vector2( side < 0 ? whole.Left : center.x + offset, top ), new Vector2( size.x * 0.5f, size.y ) );
+			using var scope = painter.Scope();
+			painter.Clip( half, default );
+			painter.Texture( texture, whole, colour, Sandbox.Rendering.FilterMode.Bilinear );
+		}
+	}
+
 	/// <summary>Fallout's own field of view, the one its sights' zoom is given against.</summary>
 	const float GameFieldOfView = 75f;
 

@@ -124,3 +124,9 @@ public sealed partial class GameMount
 		return new AmmoItem( form.Record.String( "FULL" ) ?? form.Record.String( "EDID" ) ?? "Ammo", Math.Clamp( rounds, 1, 100 ), Ref( form.File, form.Record, "YNAM" ) );
 	}
 }
+
+public sealed partial class GameMount
+{
+	/// <summary>The game's crosshair, textures\interface\hud\glow_crosshair.dds: a "&gt;" and a "&lt;" side by side.</summary>
+	internal Texture CrosshairTexture() => LoadTexture( "interface\\hud\\glow_crosshair.dds" );
+}
