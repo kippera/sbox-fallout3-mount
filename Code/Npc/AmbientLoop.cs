@@ -10,7 +10,7 @@ namespace Fallout;
 /// </para>
 /// </summary>
 [Title( "Fallout 3 Ambient Animation" ), Category( "Fallout 3" ), Icon( "autorenew" )]
-public sealed class AmbientLoop : Component
+public sealed class AmbientLoop : Component, Component.IPressable
 {
 	[Property] public SkinnedModelRenderer Renderer { get; set; }
 
@@ -27,6 +27,7 @@ public sealed class AmbientLoop : Component
 
 	string idle;
 	bool gate, open, looked;
+	CellDoor door;
 	int searches;
 	TimeSince sinceCheck;
 
@@ -72,7 +73,8 @@ public sealed class AmbientLoop : Component
 		// Only a gate in front of a load door opens by itself; the doors stream in with their cell, so look a little later
 		if ( !looked )
 		{
-			looked = Scene.FindInPhysics( new Sphere( WorldPosition, DoorReach ) ).Any( o => o.GetComponent<CellDoor>() is { LoadDoor: true } );
+			door = Scene.FindInPhysics( new Sphere( WorldPosition, DoorReach ) ).Select( o => o.GetComponent<CellDoor>() ).FirstOrDefault( d => d is { LoadDoor: true } );
+			looked = door.IsValid();
 			if ( !looked && ++searches >= 20 ) gate = false;
 			if ( !looked ) return;
 		}
@@ -85,6 +87,13 @@ public sealed class AmbientLoop : Component
 		else if ( open && nearest > ShutBeyond ) Swing( false );
 		else if ( !open && Renderer.Sequence.Name == "backward" && Renderer.Sequence.IsFinished && idle is not null ) Play( idle, true );
 	}
+
+	// The gate's own shape stands around its door: using it once it's open uses the door, so the player needn't find
+	// the one spot where the door shows through
+	IPressable.Tooltip? IPressable.GetTooltip( IPressable.Event e ) =>
+		open && door.IsValid() ? ((IPressable)door).GetTooltip( e ) : null;
+
+	bool IPressable.Press( IPressable.Event e ) => open && door.IsValid() && ((IPressable)door).Press( e );
 
 	void Swing( bool opening )
 	{
