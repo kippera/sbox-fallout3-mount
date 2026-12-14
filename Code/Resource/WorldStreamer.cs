@@ -219,6 +219,11 @@ public sealed class WorldStreamer : Component
 			if ( cell.HasChildren ) data.Objects.AddRange( cell.File.ReadPlaced( cell, persistentRefs ) );
 		}
 		if ( persistentByCell.TryGetValue( (x, y), out var kept ) ) data.Objects.AddRange( kept );
+
+		// How each model behaves (still, falling, animated, an effect) is found by reading its file the first time:
+		// done here, off the main thread, so placing the cell only looks it up
+		foreach ( var model in data.Objects.Select( o => host.Base( o.Base ) ).Where( f => f is { Type: not ("TREE" or "DOOR") } ).Select( f => f.Value.Model ).Distinct() )
+			if ( !string.IsNullOrEmpty( model ) ) host.PlacedModel( model );
 		if ( withTerrain ) data.Mesh = PrepareTerrain( x, y );
 		return data;
 	}

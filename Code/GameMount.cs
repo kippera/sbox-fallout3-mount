@@ -912,10 +912,13 @@ public sealed partial class GameMount : BaseGameMount
 		if ( StaticModelPath( model ) is not { } staticPath ) return null;
 		var file = $"meshes\\{model.Replace( '/', '\\' ).TrimStart( '\\' )}";
 
+		// Looked up under the lock, worked out outside it: the cell reader works these out on its own thread, and the
+		// main thread mustn't wait on its parsing
 		PropKind kind;
-		lock ( propKinds )
+		bool known;
+		lock ( propKinds ) known = propKinds.TryGetValue( file, out kind );
+		if ( !known )
 		{
-			if ( !propKinds.TryGetValue( file, out kind ) )
 			{
 				int bodies = 0;
 				bool jointed = false, animated = false, effect = false, gate = false;
@@ -926,24 +929,23 @@ public sealed partial class GameMount : BaseGameMount
 					jointed = nif.Blocks.Any( b => b.Type.EndsWith( "Constraint", StringComparison.Ordinal ) );
 					// Its own animation that runs by itself: controllers turning its nodes, or a sequence that loops
 					// (cycle 0). Containers, lockers and the like only have Open/Close, which wait to be used.
+					// The sequences are read once, for both questions below
+					var sequences = nif.Blocks.Any( b => b.Type == "NiControllerManager" ) ? NifAnimation.ReadAll( nif ) : [];
 					animated = nif.Blocks.Any( b => b.Type is "NiTransformController" or "NiKeyframeController" )
-						|| nif.Blocks.Any( b => b.Type == "NiControllerManager" ) && NifAnimation.ReadAll( nif ).Any( q => q.Cycle == 0 && q.Tracks.Values.Any( t => t.Moves ) );
+						|| sequences.Any( q => q.Cycle == 0 && q.Tracks.Values.Any( t => t.Moves ) );
 					effect = IsEffect( nif );
-					// Forward and Backward: something the game's scripts swing open and shut, like Megaton's gate
-					if ( nif.Blocks.Any( b => b.Type == "NiControllerManager" ) )
-					{
-						var names = NifAnimation.ReadAll( nif ).Select( q => q.Name ).ToList();
-						gate = names.Contains( "Forward", StringComparer.OrdinalIgnoreCase ) && names.Contains( "Backward", StringComparer.OrdinalIgnoreCase )
-							// A gate is something solid; particle-only ones (a radiation trap's burst) are effects
-							&& nif.Blocks.Any( b => Nif.IsShape( b.Type ) );
-					}
+					// Forward and Backward: something the game's scripts swing open and shut, like Megaton's gate. A gate is
+					// something solid; particle-only ones (a radiation trap's burst) are effects
+					gate = sequences.Any( q => q.Name.Equals( "Forward", StringComparison.OrdinalIgnoreCase ) )
+						&& sequences.Any( q => q.Name.Equals( "Backward", StringComparison.OrdinalIgnoreCase ) )
+						&& nif.Blocks.Any( b => Nif.IsShape( b.Type ) );
 				}
 				catch ( Exception ) { }
 
 				// A ragdoll is bodies held together by joints (a skeleton); several loose bodies (a minigun's parts) fall as one
 				kind = bodies == 0 ? (gate ? PropKind.Animated : effect ? PropKind.Effect : animated ? PropKind.Animated : PropKind.Static)
 					: bodies > 1 && jointed ? PropKind.Ragdoll : PropKind.Dynamic;
-				propKinds[file] = kind;
+				lock ( propKinds ) propKinds[file] = kind;
 			}
 		}
 
