@@ -152,9 +152,9 @@ public sealed partial class GameMount
 							new CreatureLoader( human.Skeleton, [], 1f, true, HumanClips( human.Skeleton, human.Female, human.Prefix ) ) { Flags = ResourceFlags.DeveloperOnly } );
 
 					// Their skin: the race's face, body and hand textures coloured by their face
-					foreach ( var (skinPath, texture, egt) in human.Skins )
+					foreach ( var (skinPath, texture, egt, faceEgt) in human.Skins )
 						context.Add( ResourceType.Texture, skinPath["mount://fallout3/".Length..^".vtex".Length],
-							new SkinTextureLoader( texture, egt, human.Face ) { Flags = ResourceFlags.DeveloperOnly } );
+							new SkinTextureLoader( texture, egt, human.Face, faceEgt ) { Flags = ResourceFlags.DeveloperOnly } );
 
 					var worn = new List<HumanPart>();
 					foreach ( var piece in human.Parts )
@@ -163,7 +163,7 @@ public sealed partial class GameMount
 						if ( parts.Add( path ) )
 							context.Add( ResourceType.Model, path["mount://fallout3/".Length..^".vmdl".Length],
 								new CreatureLoader( human.Skeleton, [piece.File], 1f, false, null, piece.Texture, false, piece.Hide,
-									piece.Shaped ? human.Face : null, piece.Remap ) { Flags = ResourceFlags.DeveloperOnly } );
+									piece.Shaped ? human.Face : null, piece.Remap, true ) { Flags = ResourceFlags.DeveloperOnly } );
 						worn.Add( new HumanPart( path, piece.Tint ) );
 					}
 
@@ -185,7 +185,7 @@ public sealed partial class GameMount
 	static readonly HashSet<string> HumanTypes = ["NPC_"];
 
 	internal sealed record HumanRecord( string Title, bool Female, string Skeleton, float Height, List<HumanPiece> Parts,
-		string Prefix, string WeaponModel, bool Hostile, CreatureStats Stats, FaceGen.Face Face, List<(string Path, string Texture, string Egt)> Skins );
+		string Prefix, string WeaponModel, bool Hostile, CreatureStats Stats, FaceGen.Face Face, List<(string Path, string Texture, string Egt, string FaceEgt)> Skins );
 
 	/// <summary>
 	/// A model a person wears, before it's mounted: its file, a texture over its own, a tint, a shape left out (hair's
@@ -262,13 +262,16 @@ public sealed partial class GameMount
 
 		// Their face: the race's plus their own, shaping the head's pieces and colouring their skin
 		var face = FaceGen.Of( race.Record, female, traits.Record );
-		var skins = new List<(string Path, string Texture, string Egt)>();
+		var skins = new List<(string Path, string Texture, string Egt, string FaceEgt)>();
+		// The face's colour morphs, which the body's and hands' skin take their tone from
+		var faceEgt = MeshFile( Race( false, 0 ).Model ) is { } headMesh ? System.IO.Path.ChangeExtension( headMesh, ".egt" ) : null;
+		if ( faceEgt is not null && !files.ContainsKey( faceEgt ) ) faceEgt = null;
 		string Skin( string key, string texture, string egt )
 		{
 			var file = CreatureLoader.TextureKey( texture ) is { } textureKey ? $"textures\\{textureKey}" : null;
 			if ( face.Texture is null || file is null || !files.ContainsKey( file ) ) return texture;
 			var path = $"mount://fallout3/people/skin/{record.FormId:x8}_{key}.vtex";
-			skins.Add( (path, file, egt is not null && files.ContainsKey( egt ) ? egt : null) );
+			skins.Add( (path, file, egt is not null && files.ContainsKey( egt ) ? egt : null, key == "head" ? null : faceEgt) );
 			return path;
 		}
 

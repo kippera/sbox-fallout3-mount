@@ -113,7 +113,25 @@ public sealed class CreatureNpc : BaseCombatNpc
 			return flee;
 		}
 
-		return base.SelectSchedule();
+		// Teeth and claws (and a super mutant's sledge up close): straight at the target and swinging, not the gunman's
+		// close, burst, pause and reposition, which kept biters circling just out of reach
+		if ( Weapon is CreatureAttack attack && attack.Motions.Count > 0 && CreatureAttack.Target( this ) is { } prey && prey.IsValid()
+			&& (attack.Guns.Count == 0 || WorldPosition.Distance( prey.WorldPosition ) < attack.Reach + 160f) )
+		{
+			var charge = GetSchedule<CreatureChargeSchedule>();
+			charge.Target = prey;
+			charge.Attack = attack;
+			charge.Speed = Movement.IsValid() ? Movement.RunSpeed : 200f;
+			return charge;
+		}
+
+		// Guns: the engine's fight, closing at a run
+		var chosen = base.SelectSchedule();
+		if ( chosen is CombatEngageSchedule engage && Movement.IsValid() )
+		{
+			engage.EngageSpeed = Movement.RunSpeed;
+		}
+		return chosen;
 	}
 
 	protected override void OnDamaged( IDamageable.DamageEvent damage )
@@ -403,4 +421,49 @@ public sealed class CreatureFleeSchedule : BaseSchedule
 	}
 
 	protected override bool ShouldCancel() => !Source.IsValid();
+}
+
+/// <summary>
+/// Runs at the target and keeps hitting it while it's in reach; once it gets away the schedule ends and the creature
+/// picks again (charging again, usually).
+/// </summary>
+public sealed class CreatureChargeSchedule : BaseSchedule
+{
+	public GameObject Target { get; set; }
+	public CreatureAttack Attack { get; set; }
+	public float Speed { get; set; } = 200f;
+
+	public override int Priority => SchedulePriorities.Combat;
+
+	protected override void OnStart()
+	{
+		if ( !Target.IsValid() || !Attack.IsValid() ) return;
+		Npc.Animation.SetLookTarget( Target );
+		// Into its reach, measured from the middles: the creature's half and a bit
+		AddTask( new MoveToTask( Target, MathF.Max( Attack.Reach * 0.6f, 24f ) ) { Speed = Speed } );
+		AddTask( new CreatureStrikeTask { Target = Target, Attack = Attack } );
+	}
+
+	protected override void OnEnd() => Npc.Animation.ClearLookTarget();
+
+	protected override bool ShouldCancel() => !Target.IsValid() || !Attack.IsValid();
+}
+
+/// <summary>Faces the target and swings whenever the attack is ready, for as long as the target stays in reach.</summary>
+public sealed class CreatureStrikeTask : BaseTask
+{
+	public GameObject Target { get; set; }
+	public CreatureAttack Attack { get; set; }
+
+	protected override TaskResult OnUpdate()
+	{
+		if ( !Target.IsValid() || !Attack.IsValid() || Npc is not CreatureNpc creature ) return TaskResult.Failed;
+		var toward = (Target.WorldPosition - creature.WorldPosition).WithZ( 0 );
+		if ( toward.Length > Attack.Reach + 48f ) return TaskResult.Success;
+
+		if ( toward.Length > 1f )
+			creature.WorldRotation = Rotation.Slerp( creature.WorldRotation, Rotation.LookAt( toward.Normal, Vector3.Up ), MathF.Min( Time.Delta * 10f, 1f ) );
+		if ( !creature.IsAttacking && Attack.CanPrimaryAttack() ) Attack.PrimaryAttack();
+		return TaskResult.Running;
+	}
 }

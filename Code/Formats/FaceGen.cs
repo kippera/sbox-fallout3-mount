@@ -49,6 +49,38 @@ internal static class FaceGen
 	}
 
 	/// <summary>
+	/// The average colour shift a face's morphs give the middle of a colour morph file (the face itself, not the scalp
+	/// and neck around it), per channel: what a body's skin is matched to.
+	/// </summary>
+	public static float[] Tone( byte[] egt, Face face )
+	{
+		if ( egt is not { Length: >= 64 } || face?.Texture is null || !egt.AsSpan( 0, 8 ).SequenceEqual( "FREGT003"u8 ) ) return null;
+		int rows = BinaryPrimitives.ReadInt32LittleEndian( egt.AsSpan( 8 ) );
+		int columns = BinaryPrimitives.ReadInt32LittleEndian( egt.AsSpan( 12 ) );
+		int morphs = BinaryPrimitives.ReadInt32LittleEndian( egt.AsSpan( 16 ) );
+		int plane = rows * columns;
+		if ( rows <= 0 || columns <= 0 || egt.Length < 64 + (long)morphs * (4 + plane * 3) ) return null;
+
+		var tone = new float[3];
+		int at = 64, count = 0;
+		int r0 = rows * 35 / 100, r1 = rows * 65 / 100, c0 = columns * 35 / 100, c1 = columns * 65 / 100;
+		for ( int morph = 0; morph < morphs; morph++ )
+		{
+			float weight = morph < face.Texture.Length ? face.Texture[morph] * BinaryPrimitives.ReadSingleLittleEndian( egt.AsSpan( at ) ) : 0f;
+			at += 4;
+			if ( weight != 0f && float.IsFinite( weight ) )
+				for ( int channel = 0; channel < 3; channel++ )
+					for ( int y = r0; y < r1; y++ )
+						for ( int x = c0; x < c1; x++ )
+							tone[channel] += (sbyte)egt[at + channel * plane + y * columns + x] * weight;
+			at += plane * 3;
+		}
+		count = Math.Max( (r1 - r0) * (c1 - c0), 1 );
+		for ( int channel = 0; channel < 3; channel++ ) tone[channel] /= count;
+		return tone;
+	}
+
+	/// <summary>
 	/// Moves a mesh's vertices by a shape morph file (.egm, "FREGM002": vertex count, symmetric and asymmetric morph
 	/// counts, then each morph's scale and a signed 16-bit offset per vertex). False if it isn't for this mesh.
 	/// </summary>
@@ -89,7 +121,9 @@ internal static class FaceGen
 	/// and its red, green and blue offsets as signed bytes, bottom row first). The morphs are usually coarser than the
 	/// texture (a face's 256 square, a body's 32) and are stretched over it.
 	/// </summary>
-	public static bool Colour( byte[] egt, Color32[] pixels, int width, int height, Face face )
+	/// <param name="tone">The average shift to give the whole texture instead of its own (red, green, blue), so a body's
+	/// skin matches its face's: the body's morphs alone darken it a good deal more than the face's do theirs.</param>
+	public static bool Colour( byte[] egt, Color32[] pixels, int width, int height, Face face, float[] tone = null )
 	{
 		if ( egt is not { Length: >= 64 } || face?.Texture is null || !egt.AsSpan( 0, 8 ).SequenceEqual( "FREGT003"u8 ) ) return false;
 		int rows = BinaryPrimitives.ReadInt32LittleEndian( egt.AsSpan( 8 ) );
@@ -110,6 +144,15 @@ internal static class FaceGen
 				for ( int i = 0; i < plane * 3; i++ ) delta[i] += (sbyte)egt[at + i] * weight;
 			at += plane * 3;
 		}
+
+		if ( tone is { Length: 3 } )
+			for ( int channel = 0; channel < 3; channel++ )
+			{
+				float mean = 0f;
+				for ( int i = 0; i < plane; i++ ) mean += delta[channel * plane + i];
+				float shift = tone[channel] - mean / plane;
+				for ( int i = 0; i < plane; i++ ) delta[channel * plane + i] += shift;
+			}
 
 		// Stretched over the texture (bilinear), the morph's bottom row at the texture's bottom
 		for ( int y = 0; y < height; y++ )

@@ -1515,7 +1515,7 @@ static class Program
 				.Invoke( null, new object[] { Arc( female ? @"textures\characters\female\headhuman.dds" : @"textures\characters\male\headhuman.dds" ) } );
 			int w = (int)decoded.GetType().GetField( "Item1" ).GetValue( decoded ), h = (int)decoded.GetType().GetField( "Item2" ).GetValue( decoded );
 			var pixels = (Array)decoded.GetType().GetField( "Item3" ).GetValue( decoded );
-			Console.WriteLine( "coloured " + fg.GetMethod( "Colour", BF ).Invoke( null, new object[] { Arc( @"meshes\characters\head\headhuman.egt" ), pixels, w, h, face } ) );
+			Console.WriteLine( "coloured " + fg.GetMethod( "Colour", BF ).Invoke( null, new object[] { Arc( @"meshes\characters\head\headhuman.egt" ), pixels, w, h, face, null } ) );
 			var pt = pixels.GetType().GetElementType();
 			FieldInfo pr = pt.GetField( "r" ), pg = pt.GetField( "g" ), pb = pt.GetField( "b" );
 			using ( var ppm = File.Create( Path.Combine( faceOut, "skin.ppm" ) ) )
@@ -1526,6 +1526,25 @@ static class Program
 				for ( int i = 0; i < w * h; i++ )
 				{
 					var px = pixels.GetValue( i );
+					bytes[i * 3] = (byte)pr.GetValue( px ); bytes[i * 3 + 1] = (byte)pg.GetValue( px ); bytes[i * 3 + 2] = (byte)pb.GetValue( px );
+				}
+				ppm.Write( bytes );
+			}
+
+			// The body's skin too, through the body's colour morphs
+			var bodyDecoded = asm.GetType( "Fallout.Formats.DdsPixels", true ).GetMethod( "Decode", BF )
+				.Invoke( null, new object[] { Arc( female ? @"textures\characters\female\upperbodyfemale.dds" : @"textures\characters\male\upperbodymale.dds" ) } );
+			int bw = (int)bodyDecoded.GetType().GetField( "Item1" ).GetValue( bodyDecoded ), bh = (int)bodyDecoded.GetType().GetField( "Item2" ).GetValue( bodyDecoded );
+			var bodyPixels = (Array)bodyDecoded.GetType().GetField( "Item3" ).GetValue( bodyDecoded );
+			var tone = fg.GetMethod( "Tone", BF ).Invoke( null, new object[] { Arc( @"meshes\characters\head\headhuman.egt" ), face } );
+			Console.WriteLine( "body coloured " + fg.GetMethod( "Colour", BF ).Invoke( null, new object[] { Arc( female ? @"meshes\characters\_male\upperbodyhumanfemale.egt" : @"meshes\characters\_male\upperbodyhumanmale.egt" ), bodyPixels, bw, bh, face, tone } ) );
+			using ( var ppm = File.Create( Path.Combine( faceOut, "body.ppm" ) ) )
+			{
+				ppm.Write( System.Text.Encoding.ASCII.GetBytes( $"P6 {bw} {bh} 255\n" ) );
+				var bytes = new byte[bw * bh * 3];
+				for ( int i = 0; i < bw * bh; i++ )
+				{
+					var px = bodyPixels.GetValue( i );
 					bytes[i * 3] = (byte)pr.GetValue( px ); bytes[i * 3 + 1] = (byte)pg.GetValue( px ); bytes[i * 3 + 2] = (byte)pb.GetValue( px );
 				}
 				ppm.Write( bytes );
@@ -1584,6 +1603,18 @@ static class Program
 				var o = nifType.GetMethod( "ReadObject" ).Invoke( dn, new object[] { i, 0, 0 } );
 				var local = o.GetType().GetField( "Local" ).GetValue( o );
 				Console.WriteLine( $"node {i} {blocksList[i]} '{o.GetType().GetField( "Name" ).GetValue( o )}' children [{string.Join( ",", (int[])o.GetType().GetField( "Children" ).GetValue( o ) )}] local {Describe( local )}" );
+				if ( (bool)nifType.GetMethod( "IsShape" ).Invoke( null, new object[] { blocksList[i] } ) )
+				{
+					var props = o.GetType().GetField( "Properties" ).GetValue( o );
+					var surf = nifType.GetMethod( "ReadSurface" ).Invoke( dn, new object[] { props } );
+					Console.WriteLine( $"   texture {surf.GetType().GetProperty( "Diffuse" ).GetValue( surf )}" );
+					foreach ( int pb in (int[])props )
+						if ( pb >= 0 && pb < blocksList.Count && blocksList[pb].StartsWith( "BSShader" ) )
+						{
+							var raw = (byte[])nifType.GetMethod( "RawBlock", BF )?.Invoke( dn, new object[] { pb } );
+							Console.WriteLine( $"   {blocksList[pb]} " + (raw is null ? "" : BitConverter.ToString( raw, 0, Math.Min( raw.Length, 40 ) )) );
+						}
+				}
 			}
 			foreach ( var q in ((IEnumerable)asm.GetType( "Fallout.Formats.NifAnimation", true ).GetMethod( "ReadAll", BF ).Invoke( null, new object[] { dn } )).Cast<object>() )
 			{

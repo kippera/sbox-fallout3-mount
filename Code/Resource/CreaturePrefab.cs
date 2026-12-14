@@ -135,6 +135,9 @@ internal sealed class CreaturePrefab( string modelPath, string skeleton, float s
 			creature.Health = creature.MaxHealth = Math.Max( stats.Health, 1 );
 			creature.EyeHeight = MathF.Max( bounds.Maxs.z * 0.85f, 8f );
 			creature.IdleBehaviour = BaseCombatNpc.IdleBehaviours.Patrol;
+			// The game's actors turn on you at once; the engine's defaults have them hesitate
+			creature.ReactionTimeAlert = 0.15f;
+			creature.ReactionTimeRelaxed = 0.4f;
 			creature.PatrolRadius = 400;
 			creature.Aggression = stats.Aggression;
 			creature.Confidence = stats.Confidence;

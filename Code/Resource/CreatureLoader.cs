@@ -14,7 +14,7 @@ namespace Fallout;
 /// <param name="texture">A texture that replaces each piece's own (a race's skin on the shared body).</param>
 internal sealed class CreatureLoader( string skeleton, string[] parts, float size = 1f, bool ragdoll = true,
 	IReadOnlyList<CreatureLoader.Clip> clips = null, string texture = null, bool animate = true, string hiddenShape = null,
-	FaceGen.Face face = null, IReadOnlyDictionary<string, string> remap = null ) : ResourceLoader<GameMount>
+	FaceGen.Face face = null, IReadOnlyDictionary<string, string> remap = null, bool modelSpace = false ) : ResourceLoader<GameMount>
 {
 	/// <summary>
 	/// An animation to bake: <see cref="File"/>, with <see cref="Overlay"/>'s upper body (spine, arms, head, weapon)
@@ -27,7 +27,7 @@ internal sealed class CreatureLoader( string skeleton, string[] parts, float siz
 	{
 		type = ResourceType.Model;
 		return ragdoll && name.Equals( "living.vmdl", StringComparison.OrdinalIgnoreCase )
-			? new CreatureLoader( skeleton, parts, size, false, clips, texture, animate, hiddenShape, face, remap ) { Flags = ResourceFlags.DeveloperOnly }
+			? new CreatureLoader( skeleton, parts, size, false, clips, texture, animate, hiddenShape, face, remap, modelSpace ) { Flags = ResourceFlags.DeveloperOnly }
 			: null;
 	}
 
@@ -108,6 +108,18 @@ internal sealed class CreatureLoader( string skeleton, string[] parts, float siz
 			if ( parts.Length > 0 ) throw new InvalidDataException( $"{skeleton} has no body parts to draw" );
 			bounds = new BBox( new Vector3( -16f, -16f, 0f ), new Vector3( 16f, 16f, 72f ) );
 			builder.WithViewBounds( bounds );
+
+			// One triangle with no area, which draws nothing: a model with no mesh at all gets nothing in the scene to
+			// pose, and the pieces merged onto its bones were left standing in their bind pose
+			var nothing = new Vertex[3];
+			for ( int i = 0; i < 3; i++ )
+				nothing[i] = new Vertex { Normal = Vector3.Up, Tangent = new Vector4( 1, 0, 0, 1 ), Color = new Color32( 255, 255, 255, 255 ),
+					Bones = new Color32( 0, 0, 0, 0 ), Weights = new Color32( 255, 0, 0, 0 ) };
+			var point = new Mesh( Host.GetMaterial( new Nif.Surface() ) );
+			point.CreateVertexBuffer<Vertex>( 3, nothing );
+			point.CreateIndexBuffer( 3, new List<int> { 0, 1, 2 } );
+			point.Bounds = bounds;
+			builder.AddMesh( point );
 		}
 
 		// A hovering robot (an eyebot, a Mister Gutsy) has nothing below its body down to the ground it hovers over.
@@ -148,6 +160,7 @@ internal sealed class CreatureLoader( string skeleton, string[] parts, float siz
 		// Rigid pieces hang under a node named after the skeleton bone they ride on. The part file's copy of that node
 		// isn't posed like the skeleton, so a piece is placed by where it sits below its bone, on the skeleton's bone.
 		var shapes = new List<(int Block, Nif.AvObject Object, int Data, int Skin, Nif.Placement Placement, string Parent, Nif.Placement FromBone)>();
+		bool hungFrom = false;
 		var placements = new Dictionary<int, (Nif.Placement Placement, string Name)>();
 		void Visit( int block, Nif.Placement parent, string parentName, Nif.Placement fromBone, string bone, int depth )
 		{
@@ -162,7 +175,7 @@ internal sealed class CreatureLoader( string skeleton, string[] parts, float siz
 			var below = fromBone.Then( o.Local );
 			if ( Nif.IsNode( type ) && o.Name is not null && byName.ContainsKey( o.Name ) ) { bone = o.Name; below = Nif.Placement.Identity; }
 			// A part that isn't under a bone of its own names the one it hangs from ("Prn": a dog's eyes on its head)
-			else if ( depth == 0 && part.StringExtra( o, "Prn" ) is { } prn && byName.ContainsKey( prn ) ) { bone = prn; below = o.Local; }
+			else if ( depth == 0 && part.StringExtra( o, "Prn" ) is { } prn && byName.ContainsKey( prn ) ) { bone = prn; below = o.Local; hungFrom = true; }
 
 			foreach ( int child in o.Children ) Visit( child, placement, o.Name ?? parentName, below, bone, depth + 1 );
 			if ( Nif.IsShape( type ) ) shapes.Add( (block, o, data, skin, placement, bone ?? parentName, bone is not null ? below : placement) );
@@ -209,7 +222,9 @@ internal sealed class CreatureLoader( string skeleton, string[] parts, float siz
 			// A rigid piece, or any vertex no bone claimed, rides on the bone it hangs from
 			int owner = 0;
 			bool onBone = parentName is not null && byName.TryGetValue( parentName, out owner );
-			var rigid = onBone ? bones[owner].Bind.Then( fromBone ) : placement;
+			// A person's head pieces (hair, eyes) are modelled where they sit on the whole body, as the head is, and
+			// only hang from the head bone (Prn): they stay where they're modelled, moving with that bone
+			var rigid = onBone && !(modelSpace && hungFrom) ? bones[owner].Bind.Then( fromBone ) : placement;
 			for ( int i = 0; i < count; i++ )
 			{
 				if ( influences[i].Count > 0 ) continue;

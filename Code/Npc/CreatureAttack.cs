@@ -292,7 +292,7 @@ public sealed class CreatureAttack : BaseCombatWeapon
 	}
 
 	/// <summary>The target the creature's senses settled on, the one the fight logic is chasing; else the nearest hostile it can see.</summary>
-	static GameObject Target( BaseNpc npc ) => npc.Senses.IsValid()
+	internal static GameObject Target( BaseNpc npc ) => npc.Senses.IsValid()
 		? (npc.Senses.FindBestTarget() is { } best && best.IsValid()
 			? best
 			: npc.Senses.VisibleHostiles.Where( h => h.IsValid() ).OrderBy( h => h.WorldPosition.DistanceSquared( npc.WorldPosition ) ).FirstOrDefault())
