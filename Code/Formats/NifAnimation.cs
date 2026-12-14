@@ -351,7 +351,11 @@ static class NifAnimation
 				int next = r.Int();
 				if ( type is "NiTransformController" or "NiKeyframeController" )
 				{
-					r.UShort(); r.Float(); r.Float();
+					// Only controllers that loop (flags bits 1-2: 0 loop, 1 back and forth, 2 clamp): a clamped one is a
+					// one-off another animation drives (a gun's trigger and battery in its reload), not a running motion
+					int flags = r.UShort();
+					if ( ((flags >> 1) & 3) == 2 ) { controller = next; continue; }
+					r.Float(); r.Float();
 					float start = r.Float(), stop = r.Float();
 					r.Int(); // target
 					// Scale-only tracks (a glow's pulse) don't make a clip: the bones it would bake can't scale

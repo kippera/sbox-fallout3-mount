@@ -282,15 +282,17 @@ public sealed class FalloutGun : BaseCombatWeapon
 				return;
 			}
 
-			// The ground a step ahead, or at the feet
-			var ahead = ray.Position + ray.Forward.WithZ( 0 ).Normal * 48f;
-			var ground = Scene.Trace.Ray( ahead, ahead + Vector3.Down * 256f ).IgnoreGameObjectHierarchy( holder ).WithoutTags( "trigger", "playerclip" ).Run();
-			if ( !ground.Hit ) return;
+			// Tossed a couple of feet ahead, to land and settle before it arms
 			var mine = new GameObject( true, "Fallout mine" );
-			mine.WorldPosition = ground.HitPosition;
-			mine.WorldRotation = Rotation.LookAt( ray.Forward.WithZ( 0 ).Normal, ground.Normal );
-			if ( !string.IsNullOrEmpty( WorldModelPath ) && Model.Load( WorldModelPath ) is { IsError: false } look )
-				mine.AddComponent<ModelRenderer>().Model = look;
+			mine.WorldPosition = ray.Position + ray.Forward * 20f + Vector3.Down * 12f;
+			mine.WorldRotation = Rotation.LookAt( ray.Forward.WithZ( 0 ).Normal );
+			Model look = !string.IsNullOrEmpty( WorldModelPath ) && Model.Load( WorldModelPath ) is { IsError: false } m ? m : null;
+			if ( look is not null ) mine.AddComponent<ModelRenderer>().Model = look;
+			var box = mine.AddComponent<BoxCollider>();
+			box.Center = look?.Bounds.Center ?? Vector3.Zero;
+			box.Scale = (look?.Bounds.Size ?? new Vector3( 8f )).ComponentMax( 2f );
+			var body = mine.AddComponent<Rigidbody>();
+			body.Velocity = ray.Forward.WithZ( 0 ).Normal * 160f + Vector3.Up * 120f;
 			var trap = mine.AddComponent<FalloutMine>();
 			trap.Gun = Gun;
 			trap.Attacker = Attacker;

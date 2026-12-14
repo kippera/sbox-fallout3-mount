@@ -28,6 +28,8 @@ public sealed class FalloutMine : Component
 		foreach ( var go in Scene.FindInPhysics( new Sphere( WorldPosition, range ) ) )
 		{
 			if ( go.Root == GameObject.Root || go.GetComponentInParent<Component.IDamageable>() is null ) continue;
+			// Its owner can walk over it, as the player can over their own mines in the game
+			if ( Attacker.IsValid() && go.Root == Attacker.Root ) continue;
 			// Something alive (a creature, a player), not a crate that happens to take damage
 			if ( go.Root.GetComponentInChildren<Sandbox.Npcs.BaseNpc>() is null && go.Root.GetComponentInChildren<PlayerController>() is null ) continue;
 			Explode();
