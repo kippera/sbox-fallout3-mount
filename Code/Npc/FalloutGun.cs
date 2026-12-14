@@ -48,6 +48,9 @@ public sealed class FalloutGun : BaseCombatWeapon
 	protected override void OnAwake()
 	{
 		base.OnAwake();
+		// Its Pip-Boy icon for the weapon list and pickup row: a mounted texture made in code doesn't survive the prefab
+		// being saved, so it's looked up again here
+		if ( DisplayIcon is null && GameMount.Current?.TextureNamed( Player?.Icon ) is { } icon ) DisplayIcon = icon;
 		// A finite reserve of the gun's own ammo, shared with every gun firing it and topped up by ammo boxes
 		GameMount.Current?.WarmAmmo();
 		if ( Player is { AmmoId: > 0 } player && PrimaryAmmoType is null ) PrimaryAmmoType = GameMount.Current?.AmmoType( player.AmmoId );
