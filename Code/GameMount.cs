@@ -24,7 +24,7 @@ public sealed partial class GameMount : BaseGameMount
 	[
 		"Fallout - Meshes.bsa", "Fallout - Textures.bsa", "Fallout - Misc.bsa",
 		"Anchorage - Main.bsa", "ThePitt - Main.bsa", "BrokenSteel - Main.bsa", "PointLookout - Main.bsa", "Zeta - Main.bsa",
-		"Fallout - Sound.bsa", "Anchorage - Sounds.bsa", "ThePitt - Sounds.bsa", "BrokenSteel - Sounds.bsa", "PointLookout - Sounds.bsa", "Zeta - Sounds.bsa",
+		"Fallout - Sound.bsa", "Fallout - Voices.bsa", "Anchorage - Sounds.bsa", "ThePitt - Sounds.bsa", "BrokenSteel - Sounds.bsa", "PointLookout - Sounds.bsa", "Zeta - Sounds.bsa",
 	];
 
 	/// <summary>Model folders that only hold distant low detail versions, markers or effects nobody would spawn.</summary>
@@ -180,7 +180,8 @@ public sealed partial class GameMount : BaseGameMount
 					// Byte 15 is the Aggro Radius Behavior flag (14 is Assistance)
 					ai is { Length: >= 20 } && ai[15] != 0 ? BitConverter.ToInt32( ai, 16 ) : 0,
 					Weapons( master, record ),
-					CreatureSounds( master, record ) );
+					CreatureSounds( master, record ),
+					VoiceFolder( master, record ) );
 				var npc = new CreaturePrefab( $"mount://fallout3/creatures/{name}.vmdl", skeleton, size, stats );
 				npc.Tags.Add( "npc" );
 				context.Add( ResourceType.PrefabFile, $"npcs/{name}.prefab", npc );
@@ -477,6 +478,8 @@ public sealed partial class GameMount : BaseGameMount
 	static readonly HashSet<string> FormTypes = ["CREA", "WEAP", "PROJ", "LIGH", "EXPL", "SOUN", "IPDS", "IPCT", "ASPC", "STAT", "TXST", "ADDN",
 		// Items the player can use where they lie
 		"ALCH", "AMMO",
+		// Voice types, for which lines a creature speaks
+		"VTYP",
 		// Landscape textures, and the climate, weather and water the worlds name
 		"LTEX", "TXST", "CLMT", "WTHR", "WATR"];
 

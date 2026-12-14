@@ -6,7 +6,7 @@ namespace Fallout;
 
 /// <summary>The numbers a creature record gives its AI: health, attack damage, and the AI data (AIDT) fields.</summary>
 internal readonly record struct CreatureStats( string Title, int Health, int Damage, int Aggression, int Confidence, int AggroRadius, WeaponStats[] Weapons,
-	CreatureSoundSet Sounds = null );
+	CreatureSoundSet Sounds = null, string Voice = null );
 
 /// <summary>
 /// A weapon from a creature's inventory: its record (WEAP) and the projectile it fires (PROJ). Distances and speeds
@@ -306,6 +306,7 @@ internal sealed class CreaturePrefab( string modelPath, string skeleton, float s
 		creature.AttackSounds = [.. sounds.Attack];
 		creature.HitSounds = [.. sounds.Hit];
 		creature.DeathSounds = [.. sounds.Death];
+		creature.Voice = stats.Voice;
 
 		var used = new HashSet<string>( StringComparer.OrdinalIgnoreCase ) { creature.IdleMotion, creature.WalkMotion, creature.RunMotion, creature.RecoilMotion };
 		if ( creature.Weapon is CreatureAttack attack )

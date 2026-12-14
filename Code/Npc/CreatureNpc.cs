@@ -54,6 +54,9 @@ public sealed class CreatureNpc : BaseCombatNpc
 	[Property, Group( "Sounds" )] public List<uint> HitSounds { get; set; } = [];
 	[Property, Group( "Sounds" )] public List<uint> DeathSounds { get; set; } = [];
 
+	/// <summary>The voice it speaks with (its voice type's folder): robots' and super mutants' combat lines.</summary>
+	[Property, Group( "Sounds" )] public string Voice { get; set; }
+
 	/// <summary>
 	/// Moments in the animations that make a sound, as "motion|seconds|what": what is a SOUN form id the animation
 	/// names ("Sound: ..."), or L / R for a left or right footstep.
@@ -87,6 +90,9 @@ public sealed class CreatureNpc : BaseCombatNpc
 		}
 
 		base.OnStart();
+
+		// Its lines are read now, off the main thread, so the first "there you are!" isn't lost
+		if ( !string.IsNullOrEmpty( Voice ) && GameMount.Current is { } mount && !fetchingLines ) { fetchingLines = true; _ = FetchLines( mount ); }
 	}
 
 	/// <summary>Creatures that only fight back start out ignoring everyone.</summary>
@@ -114,6 +120,7 @@ public sealed class CreatureNpc : BaseCombatNpc
 	{
 		if ( damage.Instigator.IsValid() ) threat = damage.Instigator;
 		base.OnDamaged( damage );
+		if ( Health >= 1 ) Say( "hit", 0.5f );
 
 		if ( Health >= 1 && sinceHitSound > 0.4f )
 		{
@@ -134,6 +141,7 @@ public sealed class CreatureNpc : BaseCombatNpc
 	/// <summary>Starts an attack animation. Its hit lands after <paramref name="hit"/> seconds, unless the creature is interrupted.</summary>
 	internal void BeginAttack( string motion, float hit, float length, Action onHit )
 	{
+		Say( "attack", 0.35f );
 		release = onHit;
 		attackMotion = motion;
 		attackLoops = false;
@@ -153,6 +161,7 @@ public sealed class CreatureNpc : BaseCombatNpc
 	/// </summary>
 	internal void HoldAttack( string motion, float duration )
 	{
+		Say( "attack", 0.25f );
 		release = null;
 		strikePending = false;
 		attackMotion = motion;
@@ -215,8 +224,39 @@ public sealed class CreatureNpc : BaseCombatNpc
 			if ( other.GetComponent<CellDoor>() is { } door && door.OpenFor() ) break;
 	}
 
+	Dictionary<string, List<string>> lines;
+	bool fetchingLines;
+	SoundHandle speaking;
+	TimeSince sinceSpoke = 10f;
+
+	/// <summary>
+	/// Speaks a line of its voice for this moment ("alert", "attack", "hit", "death", "calm"), now and then: one line
+	/// at a time, a few seconds apart, with this chance. The lines are read off the main thread the first time.
+	/// </summary>
+	void Say( string moment, float chance, bool interrupt = false )
+	{
+		if ( string.IsNullOrEmpty( Voice ) || GameMount.Current is not { } mount ) return;
+		if ( lines is null )
+		{
+			if ( !fetchingLines ) { fetchingLines = true; _ = FetchLines( mount ); }
+			return;
+		}
+		if ( !lines.TryGetValue( moment, out var takes ) || takes.Count == 0 || Game.Random.Float() > chance ) return;
+		if ( !interrupt && (sinceSpoke < 4f || speaking.IsValid() && speaking.IsPlaying) ) return;
+		if ( interrupt && speaking.IsValid() ) speaking.Stop();
+		speaking = mount.Speak( Game.Random.FromList( takes ), GameObject );
+		sinceSpoke = 0;
+	}
+
+	async Task FetchLines( GameMount mount )
+	{
+		var all = await GameTask.RunInThreadAsync( () => mount.VoiceLines( Voice ) );
+		lines = all.Select( l => l.Split( '|', 2 ) ).Where( p => p.Length == 2 ).GroupBy( p => p[0] ).ToDictionary( g => g.Key, g => g.Select( p => p[1] ).ToList() );
+	}
+
 	protected override void OnDeath( IDamageable.DeathEvent death )
 	{
+		Say( "death", 1f, interrupt: true );
 		if ( GameMount.Current is { } mount && DeathSounds.Count > 0 ) mount.Play( Game.Random.FromList( DeathSounds ), WorldPosition );
 		base.OnDeath( death );
 	}
@@ -270,8 +310,10 @@ public sealed class CreatureNpc : BaseCombatNpc
 		if ( fighting && !wasFighting && sinceAware > 15f )
 		{
 			PlayOne( AwareSounds );
+			Say( "alert", 1f );
 			sinceAware = 0;
 		}
+		if ( !fighting && wasFighting ) Say( "calm", 0.7f );
 		wasFighting = fighting;
 
 		if ( !fighting && nextIdleSound )

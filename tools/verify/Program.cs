@@ -389,6 +389,62 @@ static class Program
 		uint DestinationOf( object refFile, object record ) =>
 			field.Invoke( record, new object[] { "XTEL" } ) is byte[] xtel && xtel.Length >= 4 ? (uint)global.Invoke( refFile, new object[] { BitConverter.ToUInt32( xtel, 0 ) } ) : 0;
 
+		// VOICES=1: which combat lines each voice gets, as the mount picks them (generic quests' combat topics, recorded for the voice)
+		if ( Environment.GetEnvironmentVariable( "VOICES" ) is { Length: > 0 } )
+		{
+			var topics = new Dictionary<string, string>( StringComparer.OrdinalIgnoreCase )
+			{
+				["AlertToCombat"] = "alert", ["NormalToCombat"] = "alert", ["LostToCombat"] = "alert", ["Attack"] = "attack", ["PowerAttack"] = "attack",
+				["Hit"] = "hit", ["Death"] = "death", ["CombatToNormal"] = "calm", ["CombatToLost"] = "calm",
+			};
+			var events = new Dictionary<uint, string>();
+			var voicesOf = new Dictionary<uint, string>();
+			var wantedTypes = new HashSet<string> { "DIAL", "INFO", "QUST", "CREA", "VTYP" };
+			string S( object rec, string f ) => (string)recordType.GetMethod( "String" ).Invoke( rec, new object[] { f } );
+			byte[] F( object rec, string f ) => (byte[])field.Invoke( rec, new object[] { f } );
+			var vtyp = new Dictionary<uint, string>();
+			var creatures = new List<(object File, object Rec)>();
+			foreach ( var master in masters )
+			{
+				var path = Path.Combine( game, "Data", master );
+				if ( !File.Exists( path ) ) continue;
+				var file = Activator.CreateInstance( esmType, BF, null, new object[] { File.OpenRead( path ), master, masters }, null );
+				uint G( uint local ) => (uint)global.Invoke( file, new object[] { local } );
+				var records = ((IList)esmType.GetMethod( "ReadTopGroups" ).Invoke( file, new object[] { wantedTypes } )).Cast<object>().ToList();
+				var quests = records.Where( r => (string)Get( r, "Type" ) == "QUST" ).ToDictionary( r => G( (uint)Get( r, "FormId" ) ), r => S( r, "EDID" ) ?? "" );
+				string what = null;
+				foreach ( var r in records )
+				{
+					var type = (string)Get( r, "Type" );
+					if ( type == "VTYP" ) vtyp[G( (uint)Get( r, "FormId" ) )] = (S( r, "EDID" ) ?? "").ToLowerInvariant();
+					if ( type == "CREA" ) creatures.Add( (file, r) );
+					if ( type == "DIAL" ) { what = topics.GetValueOrDefault( S( r, "EDID" ) ?? "" ); continue; }
+					if ( type != "INFO" || what is null ) continue;
+					uint quest = F( r, "QSTI" ) is { Length: >= 4 } q ? G( BitConverter.ToUInt32( q, 0 ) ) : 0;
+					if ( !(quests.GetValueOrDefault( quest ) ?? "").StartsWith( "Generic", StringComparison.OrdinalIgnoreCase ) ) continue;
+					events[G( (uint)Get( r, "FormId" ) ) & 0xFFFFFF] = what;
+				}
+			}
+			var rx = new System.Text.RegularExpressions.Regex( @"^sound\\voice\\[^\\]+\\([^\\]+)\\[^\\]*_([0-9a-f]{8})_\d+\.ogg$", System.Text.RegularExpressions.RegexOptions.IgnoreCase );
+			var perVoice = new Dictionary<string, Dictionary<string, int>>();
+			foreach ( var f in files.Keys )
+			{
+				if ( rx.Match( f ) is not { Success: true } m ) continue;
+				if ( !events.TryGetValue( Convert.ToUInt32( m.Groups[2].Value, 16 ) & 0xFFFFFF, out var ev ) ) continue;
+				var v = m.Groups[1].Value.ToLowerInvariant();
+				if ( !perVoice.TryGetValue( v, out var d ) ) perVoice[v] = d = new();
+				d[ev] = d.GetValueOrDefault( ev ) + 1;
+			}
+			var creatureVoices = new Dictionary<string, int>();
+			foreach ( var (cf, cr) in creatures )
+				if ( F( cr, "VTCK" ) is { Length: >= 4 } vt && vtyp.TryGetValue( (uint)global.Invoke( cf, new object[] { BitConverter.ToUInt32( vt, 0 ) } ), out var vn ) )
+					creatureVoices[vn] = creatureVoices.GetValueOrDefault( vn ) + 1;
+			Console.WriteLine( $"  combat lines from generic quests: {events.Count}" );
+			foreach ( var (v, c) in creatureVoices.OrderByDescending( x => x.Value ) )
+				Console.WriteLine( $"  creature voice {v} ({c} creatures): " + (perVoice.TryGetValue( v, out var d ) ? string.Join( ", ", d.Select( x => $"{x.Key} {x.Value}" ) ) : "no lines") );
+			return;
+		}
+
 		// ITEMS=1: aid items and their effects, ammo records
 		if ( Environment.GetEnvironmentVariable( "ITEMS" ) is { Length: > 0 } )
 		{

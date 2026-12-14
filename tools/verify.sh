@@ -10,7 +10,7 @@ mkdir -p "$work"
 
 lib="$(echo "$sbox"/bin/dotnet/shared/Microsoft.NETCore.App/*/ | awk '{print $1}')"
 refs=()
-for name in System.Runtime System.Private.CoreLib System.Collections System.Linq System.Console System.Runtime.Loader System.Memory System.Linq.Expressions; do
+for name in System.Runtime System.Private.CoreLib System.Collections System.Linq System.Console System.Runtime.Loader System.Memory System.Linq.Expressions System.Text.RegularExpressions; do
 	refs+=("-r:${lib}${name}.dll")
 done
 
