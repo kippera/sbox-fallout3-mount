@@ -45,7 +45,6 @@ public sealed class FalloutItem : Component, Component.IPressable
 			case ItemKind.Ammo:
 				{
 					if ( mount.Ammo( Record ) is not { } ammo || Inventory( user ) is not { } inventory ) return false;
-					// Still loading (the first box after starting): it'll be there for the next press
 					if ( mount.AmmoType( Record ) is not { } type ) return false;
 					if ( GiveAmmo( inventory, type, ammo.Amount ) <= 0 ) return false;
 					sound = ammo.PickupSound;

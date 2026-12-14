@@ -37,6 +37,9 @@ internal sealed class WeaponPrefab( WeaponStats stats, string prefix, string rig
 			weapon.WorldModelPath = worldModel;
 			weapon.HoldType = HoldFor( prefix );
 
+			// Its ammo type, set on the prefab as the other mounts do, so its reserve and starting rounds work from the start
+			if ( player is { AmmoId: > 0 } ) weapon.PrimaryAmmoType = Host.AmmoType( player.AmmoId );
+
 			// Loose in the world (spawned, dropped): the gun's own model, falling and settling, picked up with use. The
 			// engine weapon turns the physics off while it's held; the model hides then (FalloutGun)
 			if ( !string.IsNullOrEmpty( worldModel ) && Model.Load( worldModel ) is { IsError: false } loose )

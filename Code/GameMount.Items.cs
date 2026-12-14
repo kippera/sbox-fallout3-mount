@@ -61,14 +61,9 @@ public sealed partial class GameMount
 	/// <summary>The mounted ammo resource for an AMMO record (ammo/&lt;name&gt;.ammo), if it has one.</summary>
 	internal string AmmoPath( uint ammo ) => ammoPaths.TryGetValue( ammo, out var path ) ? path : null;
 
-	/// <summary>The ammo type for an AMMO record if it's loaded; else null, and it starts loading.</summary>
-	internal BaseAmmoResource AmmoType( uint ammo )
-	{
-		if ( AmmoPath( ammo ) is not { } path ) return null;
-		if ( ResourceLibrary.Get<BaseAmmoResource>( path ) is { } loaded ) return loaded;
-		_ = ResourceLibrary.LoadAsync<BaseAmmoResource>( path );
-		return null;
-	}
+	/// <summary>The ammo type for an AMMO record, loaded at once (as the other mounts' weapon prefabs take theirs).</summary>
+	internal BaseAmmoResource AmmoType( uint ammo ) =>
+		AmmoPath( ammo ) is { } path ? ResourceLibrary.Get<BaseAmmoResource>( path ) ?? GameResource.Load<BaseAmmoResource>( path ) : null;
 
 	internal Task<BaseAmmoResource> AmmoTypeAsync( uint ammo ) =>
 		AmmoPath( ammo ) is { } path ? ResourceLibrary.LoadAsync<BaseAmmoResource>( path ) : Task.FromResult<BaseAmmoResource>( null );
