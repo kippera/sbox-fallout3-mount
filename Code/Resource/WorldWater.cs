@@ -85,8 +85,12 @@ internal static class WorldWater
 			var shallow = Linear( dnam[40], dnam[41], dnam[42] );
 			var deep = Linear( dnam[44], dnam[45], dnam[46] );
 			material.Set( "SurfaceColor", shallow );
-			material.Set( "WaterFogColor", deep );
-			material.Set( "UndersideColor", deep );
+			// Under the surface: murky in the water's colours, not black. The engine fogs to the fog colour within its
+			// depth range (128 units unless told), which with the game's deep colour turned a swim pitch black
+			var murk = Color.Lerp( deep, shallow, 0.5f );
+			material.Set( "WaterFogColor", murk );
+			material.Set( "WaterFogDepthRange", new Vector2( 0f, 900f ) );
+			material.Set( "UndersideColor", shallow );
 		}
 		// The game's own opacity (ANAM, 50 of 255 for the Potomac) only if see-through water is wanted: the engine's
 		// water renders the whole scene again for every body in view that isn't fully opaque, and a river is a few

@@ -1546,6 +1546,77 @@ static class Program
 			return 0;
 		}
 
+		// POSE=<skeleton>|<animation>|<gun>: poses the skeleton at the animation's start, hangs the gun on its Weapon bone,
+		// and says how far each hand is from the gun, with the animation's rotations read as they are (A) and inverted (B)
+		if ( Environment.GetEnvironmentVariable( "POSE" ) is { Length: > 0 } poseSpec )
+		{
+			var ps = poseSpec.Split( '|' );
+			byte[] Arc2( string k ) => (byte[])read.Invoke( files[k], new object[] { k } );
+			object NifOf( string k ) => Activator.CreateInstance( nifType, BF, null, new object[] { Arc2( k ) }, null );
+			object M( object o, string n ) => o.GetType().GetField( n )?.GetValue( o ) ?? o.GetType().GetProperty( n )?.GetValue( o );
+			double[] Vec( object v ) => new[] { Convert.ToDouble( M( v, "x" ) ), Convert.ToDouble( M( v, "y" ) ), Convert.ToDouble( M( v, "z" ) ) };
+			double[,] MatOf( object m3 ) { var r = new double[3, 3]; string[] n = { "M00", "M01", "M02", "M10", "M11", "M12", "M20", "M21", "M22" }; for ( int i = 0; i < 9; i++ ) r[i / 3, i % 3] = Convert.ToDouble( M( m3, n[i] ) ); return r; }
+			double[,] Mul( double[,] a, double[,] b ) { var r = new double[3, 3]; for ( int i = 0; i < 3; i++ ) for ( int j = 0; j < 3; j++ ) for ( int k = 0; k < 3; k++ ) r[i, j] += a[i, k] * b[k, j]; return r; }
+			double[] App( double[,] a, double[] v ) => new[] { a[0, 0] * v[0] + a[0, 1] * v[1] + a[0, 2] * v[2], a[1, 0] * v[0] + a[1, 1] * v[1] + a[1, 2] * v[2], a[2, 0] * v[0] + a[2, 1] * v[1] + a[2, 2] * v[2] };
+			double[,] Quat( double x, double y, double z, double w ) => new double[,] {
+				{ 1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w) },
+				{ 2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w) },
+				{ 2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y) } };
+			var skel = NifOf( ps[0] );
+			var seq = asm.GetType( "Fallout.Formats.NifAnimation", true ).GetMethod( "Read", BF ).Invoke( null, new[] { NifOf( ps[1] ) } );
+			var tracks = (IDictionary)M( seq, "Tracks" );
+			float start = (float)M( seq, "Start" );
+			foreach ( bool inverted in new[] { false, true } )
+			{
+				var world = new Dictionary<string, (double[] T, double[,] R)>();
+				void Walk( int block, double[] pt, double[,] pr, int depth )
+				{
+					if ( depth > 128 || !(bool)nifType.GetMethod( "IsNode" ).Invoke( null, new object[] { nifType.GetMethod( "TypeOf" ).Invoke( skel, new object[] { block } ) } ) ) return;
+					var o = nifType.GetMethod( "ReadObject" ).Invoke( skel, new object[] { block, 0, 0 } );
+					var name = (string)M( o, "Name" ) ?? "";
+					var local = M( o, "Local" );
+					var lt = Vec( M( local, "Translation" ) ); var lr = MatOf( M( local, "Rotation" ) );
+					if ( tracks.Contains( name ) )
+					{
+						var s = tracks[name].GetType().GetMethod( "Sample" ).Invoke( tracks[name], new object[] { start } );
+						var sp = M( s, "Item1" ); var sq = M( s, "Item2" );
+						if ( sp is not null ) lt = Vec( sp );
+						if ( sq is not null ) { double qx = Convert.ToDouble( M( sq, "X" ) ), qy = Convert.ToDouble( M( sq, "Y" ) ), qz = Convert.ToDouble( M( sq, "Z" ) ), qw = Convert.ToDouble( M( sq, "W" ) ); lr = Quat( qx, qy, qz, inverted ? -qw : qw ); }
+					}
+					var wt = App( pr, lt ); wt = new[] { wt[0] + pt[0], wt[1] + pt[1], wt[2] + pt[2] };
+					var wr = Mul( pr, lr );
+					world[name] = (wt, wr);
+					foreach ( int c in (int[])M( o, "Children" ) ) if ( c >= 0 ) Walk( c, wt, wr, depth + 1 );
+				}
+				Walk( 0, new double[3], new double[,] { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } }, 0 );
+				if ( !world.TryGetValue( "Weapon", out var weapon ) ) { Console.WriteLine( "no Weapon" ); return 0; }
+				var gun = NifOf( ps[2] );
+				var gunPoints = new List<double[]>();
+				void WalkGun( int block, double[] pt, double[,] pr, int depth )
+				{
+					var type = (string)nifType.GetMethod( "TypeOf" ).Invoke( gun, new object[] { block } );
+					bool node = (bool)nifType.GetMethod( "IsNode" ).Invoke( null, new object[] { type } ), shape = (bool)nifType.GetMethod( "IsShape" ).Invoke( null, new object[] { type } );
+					if ( depth > 64 || (!node && !shape) ) return;
+					var args = new object[] { block, 0, 0 };
+					var o = nifType.GetMethod( "ReadObject" ).Invoke( gun, args );
+					var local = M( o, "Local" );
+					var lt = depth == 0 ? new double[3] : Vec( M( local, "Translation" ) ); var lr = depth == 0 ? new double[,] { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } } : MatOf( M( local, "Rotation" ) );
+					var wt = App( pr, lt ); wt = new[] { wt[0] + pt[0], wt[1] + pt[1], wt[2] + pt[2] };
+					var wr = Mul( pr, lr );
+					if ( shape )
+					{
+						var g = nifType.GetMethod( "ReadGeometry" ).Invoke( gun, new object[] { (int)args[1] } );
+						foreach ( var v in (Array)M( g, "Vertices" ) ) { var p = App( wr, Vec( v ) ); gunPoints.Add( new[] { p[0] + wt[0], p[1] + wt[1], p[2] + wt[2] } ); }
+					}
+					foreach ( int c in (int[])M( o, "Children" ) ) if ( c >= 0 ) WalkGun( c, wt, wr, depth + 1 );
+				}
+				WalkGun( 0, weapon.T, weapon.R, 0 );
+				double Near( double[] at ) => gunPoints.Min( p => Math.Sqrt( (p[0] - at[0]) * (p[0] - at[0]) + (p[1] - at[1]) * (p[1] - at[1]) + (p[2] - at[2]) * (p[2] - at[2]) ) );
+				Console.WriteLine( $"  {(inverted ? "B inverted" : "A as read")}: gun points {gunPoints.Count}; R hand {Near( world["Bip01 R Hand"].T ):0.0}, L hand {Near( world["Bip01 L Hand"].T ):0.0}, L finger2 {(world.TryGetValue( "Bip01 L Finger2", out var lf ) ? Near( lf.T ) : -1):0.0}; L hand at {string.Join( ",", world["Bip01 L Hand"].T.Select( x => x.ToString( "0" ) ) )} weapon at {string.Join( ",", weapon.T.Select( x => x.ToString( "0" ) ) )}" );
+			}
+			return 0;
+		}
+
 		// FACE=<NPC editor id> OUT=<dir>: that person's face through the mount's FaceGen: skin.ppm (their head texture),
 		// base.obj and shaped.obj (the head mesh before and after their face shape)
 		if ( Environment.GetEnvironmentVariable( "FACE" ) is { Length: > 0 } faceId && Environment.GetEnvironmentVariable( "OUT" ) is { Length: > 0 } faceOut )
