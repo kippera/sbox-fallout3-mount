@@ -104,7 +104,8 @@ public sealed class FalloutGun : BaseCombatWeapon
 		var parent = holder.GetBoneObject( HoldBone ) ?? GameObject;
 		var go = new GameObject( parent, true, "Fallout world model" );
 		go.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
-		go.LocalTransform = global::Transform.Zero;
+		// The game's guns point along +Y; a hand holds a weapon pointing along its +X
+		go.LocalTransform = new global::Transform( Vector3.Zero, Rotation.FromYaw( -90f ) );
 		go.AddComponent<ModelRenderer>().Model = model;
 		WorldModel = go;
 	}

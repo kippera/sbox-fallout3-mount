@@ -35,7 +35,7 @@ internal sealed class WeaponPrefab( WeaponStats stats, string prefix, string rig
 			weapon.Player = player;
 			weapon.RigModel = rigModel;
 			weapon.WorldModelPath = worldModel;
-			weapon.HoldType = HoldFor( prefix );
+			weapon.HoldType = HoldFor( prefix, $"{stats.Name} {title}" );
 
 			// Its ammo type, set on the prefab as the other mounts do, so its reserve and starting rounds work from the start
 			if ( player is { AmmoId: > 0 } ) weapon.PrimaryAmmoType = Host.AmmoType( player.AmmoId );
@@ -87,16 +87,22 @@ internal sealed class WeaponPrefab( WeaponStats stats, string prefix, string rig
 	/// </summary>
 	const float PlayerDamage = 0.6f;
 
-	/// <summary>How a character holds each kind of gun in third person.</summary>
-	static string HoldFor( string prefix ) => prefix switch
+	/// <summary>
+	/// How a character holds each kind of gun in third person, as the engine's hold names (WeaponHolds): the game's
+	/// animation type, with shotguns and submachine guns picked out by name since the game holds them as rifles.
+	/// </summary>
+	static string HoldFor( string prefix, string name )
 	{
-		"1hp" => "pistol",
-		"2hr" => "rifle",
-		"2ha" => "rifle",
-		"2hh" => "rifle",
-		"2hl" => "shoulder",
-		_ => "rifle",
-	};
+		bool Named( string part ) => name?.Contains( part, StringComparison.OrdinalIgnoreCase ) ?? false;
+		return prefix switch
+		{
+			"1hp" => "pistol",
+			"2hl" => "shoulder",
+			_ when Named( "shotgun" ) => "shotgun",
+			_ when Named( "SMG" ) || Named( "submachine" ) => "smg",
+			_ => "rifle",
+		};
+	}
 
 	Sequence Read( string file )
 	{
