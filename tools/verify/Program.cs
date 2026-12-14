@@ -541,6 +541,53 @@ static class Program
 						counts[m] = counts.GetValueOrDefault( m ) + 1;
 			foreach ( var (m, c) in counts.OrderByDescending( x => x.Value ) ) Console.WriteLine( $"  interior load door {c} x {m}" );
 		}
+		if ( Environment.GetEnvironmentVariable( "DOOR_FLAGS" ) is { Length: > 0 } )
+		{
+			var doorBases = new Dictionary<uint, (string Name, byte Flags)>();
+			foreach ( var master in masters )
+			{
+				var path = Path.Combine( game, "Data", master );
+				if ( !File.Exists( path ) ) continue;
+				var file = Activator.CreateInstance( esmType, BF, null, new object[] { File.OpenRead( path ), master, masters }, null );
+				foreach ( var record in (IList)esmType.GetMethod( "ReadTopGroups" ).Invoke( file, new object[] { new HashSet<string> { "DOOR" } } ) )
+					doorBases[(uint)global.Invoke( file, new object[] { (uint)Get( record, "FormId" ) } )] = ((string)recordType.GetMethod( "String" ).Invoke( record, new object[] { "FULL" } ) ?? "",
+						((byte[])field.Invoke( record, new object[] { "FNAM" } )) is { Length: > 0 } fn ? fn[0] : (byte)0);
+			}
+			var bits = new Dictionary<int, int>();
+			var lockLevels = new Dictionary<int, int>();
+			var lockFlags = new Dictionary<int, int>();
+			var doorFlagBits = new Dictionary<int, int>();
+			int doors = 0, locked = 0, keyed = 0, shown = 0, bit8shown = 0, bit8teleport = 0;
+			foreach ( var cell in interiorCells )
+			{
+				var refs = (IDictionary)readRefs.Invoke( FileOf( cell ), new object[] { cell } );
+				foreach ( DictionaryEntry e in refs )
+				{
+					var refFile = Get( e.Value, "Item1" ); var rec = Get( e.Value, "Item2" );
+					if ( field.Invoke( rec, new object[] { "NAME" } ) is not byte[] { Length: >= 4 } nm ) continue;
+					uint baseId = (uint)global.Invoke( refFile, new object[] { BitConverter.ToUInt32( nm, 0 ) } );
+					if ( !doorBases.TryGetValue( baseId, out var door ) ) continue;
+					doors++;
+					uint flags = (uint)Get( rec, "Flags" );
+					if ( (flags & 0x100) != 0 && bit8shown++ < 12 )
+						Console.WriteLine( $"  flag 0x100: {door.Name} in {(string)Get( cell, "EditorId" )} teleport {field.Invoke( rec, new object[] { "XTEL" } ) is byte[]} lock {(field.Invoke( rec, new object[] { "XLOC" } ) is byte[] xl ? xl[0] : -1)}" );
+					for ( int b = 0; b < 32; b++ ) if ( (flags & (1u << b)) != 0 ) bits[b] = bits.GetValueOrDefault( b ) + 1;
+					for ( int b = 0; b < 8; b++ ) if ( (door.Flags & (1 << b)) != 0 ) doorFlagBits[b] = doorFlagBits.GetValueOrDefault( b ) + 1;
+					if ( field.Invoke( rec, new object[] { "XLOC" } ) is byte[] { Length: >= 1 } xloc )
+					{
+						locked++;
+						lockLevels[xloc[0]] = lockLevels.GetValueOrDefault( xloc[0] ) + 1;
+						if ( xloc.Length >= 9 && BitConverter.ToUInt32( xloc, 4 ) != 0 ) keyed++;
+						if ( xloc.Length >= 9 ) lockFlags[xloc[8]] = lockFlags.GetValueOrDefault( xloc[8] ) + 1;
+						if ( shown++ < 6 ) Console.WriteLine( $"  locked door {door.Name}: XLOC {BitConverter.ToString( xloc )} ref flags {flags:x}" );
+					}
+				}
+			}
+			Console.WriteLine( $"  interior doors {doors}; ref header flag bits: {string.Join( ", ", bits.OrderBy( x => x.Key ).Select( x => $"{x.Key}:{x.Value}" ) )}" );
+			Console.WriteLine( $"  door base FNAM bits: {string.Join( ", ", doorFlagBits.OrderBy( x => x.Key ).Select( x => $"{x.Key}:{x.Value}" ) )}" );
+			Console.WriteLine( $"  locked {locked} (with a key {keyed}); lock levels {string.Join( ", ", lockLevels.OrderBy( x => x.Key ).Select( x => $"{x.Key}:{x.Value}" ) )}; lock flags {string.Join( ", ", lockFlags.OrderBy( x => x.Key ).Select( x => $"{x.Key}:{x.Value}" ) )}" );
+		}
+
 		var interiorDoors = new Dictionary<uint, string>();         // door id -> cell editor id
 		var interiorDestinations = new List<uint>();
 		foreach ( var cell in interiorCells )

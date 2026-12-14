@@ -13,6 +13,27 @@ public sealed class CellDoor : Component, Component.IPressable
 	/// <summary>Leads to another cell rather than opening.</summary>
 	[Property] public bool LoadDoor { get; set; }
 
+	/// <summary>Marked inaccessible by the game (sealed vault rooms, dead elevators): never opens, only says so.</summary>
+	[Property] public bool Inaccessible { get; set; }
+
+	/// <summary>The door's lock: -1 none, 0 to 100 a lock to pick, 255 needs its key.</summary>
+	[Property] public int LockLevel { get; set; } = -1;
+
+	/// <summary>Needs its key, which nobody here carries: stays shut.</summary>
+	public bool NeedsKey => LockLevel >= 255;
+
+	/// <summary>The lock as the game names it.</summary>
+	string LockName => LockLevel switch
+	{
+		< 0 => null,
+		< 25 => "Very Easy",
+		< 50 => "Easy",
+		< 75 => "Average",
+		< 100 => "Hard",
+		< 255 => "Very Hard",
+		_ => "Requires Key",
+	};
+
 	/// <summary>The door on the other side (global form id); the cell that holds it is where this one leads.</summary>
 	[Property] public uint DestinationDoor { get; set; }
 
@@ -59,7 +80,11 @@ public sealed class CellDoor : Component, Component.IPressable
 
 	IPressable.Tooltip? IPressable.GetTooltip( IPressable.Event e )
 	{
-		if ( !LoadDoor ) return new IPressable.Tooltip( Label, "door_front", open ? "Close" : "Open", true, this );
+		if ( Inaccessible ) return new IPressable.Tooltip( Label, "door_front", "Inaccessible", false, this );
+		if ( NeedsKey ) return new IPressable.Tooltip( Label, "lock", "Locked (Requires Key)", false, this );
+		// A lock that could be picked opens, as if picked (there's no lockpicking here); the prompt still says how hard
+		var lockNote = LockName is { } name && !open ? $" (Locked: {name})" : "";
+		if ( !LoadDoor ) return new IPressable.Tooltip( Label, "door_front", (open ? "Close" : "Open") + lockNote, true, this );
 
 		bool known = GameMount.Current?.DoorScene( DestinationDoor ) is not null;
 		return new IPressable.Tooltip( Label, "door_front", known ? "Go through" : "Leads somewhere not mounted", known, this );
@@ -67,6 +92,7 @@ public sealed class CellDoor : Component, Component.IPressable
 
 	bool IPressable.Press( IPressable.Event e )
 	{
+		if ( Inaccessible || NeedsKey ) return false;
 		// One use per press, however long it's held
 		if ( sinceUsed < 0.5f ) return false;
 		sinceUsed = 0;
@@ -80,7 +106,8 @@ public sealed class CellDoor : Component, Component.IPressable
 	/// <summary>Opens a shut door for something walking into it (a creature); load doors stay for the player.</summary>
 	public bool OpenFor()
 	{
-		if ( open || LoadDoor ) return false;
+		// Creatures don't open locked or inaccessible doors
+		if ( open || LoadDoor || Inaccessible || LockLevel >= 0 ) return false;
 		Swing( true );
 		return true;
 	}

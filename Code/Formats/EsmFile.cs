@@ -142,7 +142,7 @@ sealed class WorldEntry
 /// another cell.
 /// </summary>
 readonly record struct Placed( uint Base, Vector3 Position, Vector3 Angles, float Scale, float RadiusDelta, bool LoadDoor,
-	uint Id = 0, Teleport? Destination = null );
+	uint Id = 0, Teleport? Destination = null, bool Inaccessible = false, int LockLevel = -1, uint Key = 0 );
 
 /// <summary>Where a load door leads (XTEL): the door on the other side, and where and which way someone arrives.</summary>
 readonly record struct Teleport( uint Door, Vector3 Position, Vector3 Angles );
@@ -154,6 +154,9 @@ readonly record struct Teleport( uint Door, Vector3 Position, Vector3 Angles );
 sealed class EsmFile : IDisposable
 {
 	const uint CompressedFlag = 0x00040000, DeletedFlag = 0x20, PersistentFlag = 0x400, DisabledFlag = 0x800;
+
+	/// <summary>A door reference the game marks inaccessible: it never opens, and only says so.</summary>
+	const uint InaccessibleFlag = 0x100;
 
 	readonly Stream stream;
 	readonly object gate = new();
@@ -546,9 +549,15 @@ sealed class EsmFile : IDisposable
 					new Vector3( T( 0 ), T( 1 ), T( 2 ) ), new Vector3( T( 3 ), T( 4 ), T( 5 ) ) );
 			}
 
+			// A door the game marks inaccessible (reference flag 0x100: sealed vault rooms, dead elevators), and a lock
+			// (XLOC: level 0-100, 255 needs a key; the key's form id at 4)
+			var xloc = record.Field( "XLOC" );
+			int lockLevel = xloc is { Length: >= 1 } ? xloc[0] : -1;
+			uint key = xloc is { Length: >= 8 } && BinaryPrimitives.ReadUInt32LittleEndian( xloc.AsSpan( 4 ) ) is var k && k != 0 ? file.Global( k ) : 0;
+
 			placed.Add( new Placed( file.Global( BinaryPrimitives.ReadUInt32LittleEndian( name ) ),
 				new Vector3( F( 0 ), F( 1 ), F( 2 ) ), new Vector3( F( 3 ), F( 4 ), F( 5 ) ), scale, radiusDelta, loadDoor,
-				id, destination ) );
+				id, destination, (record.Flags & InaccessibleFlag) != 0, lockLevel, key ) );
 		}
 		return placed;
 	}
