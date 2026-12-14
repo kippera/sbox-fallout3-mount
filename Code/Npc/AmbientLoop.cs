@@ -23,7 +23,7 @@ public sealed class AmbientLoop : Component
 	const float OpenWithin = 1200f, ShutBeyond = 1600f;
 
 	/// <summary>How far from the model's origin a load door may stand and still be the gate's door.</summary>
-	const float DoorReach = 400f;
+	const float DoorReach = 700f;
 
 	string idle;
 	bool gate, open, looked;
@@ -45,6 +45,13 @@ public sealed class AmbientLoop : Component
 			Play( idle, true );
 			// Neighbours shouldn't move in step
 			Renderer.Sequence.Time = Game.Random.Float( 0f, MathF.Max( Renderer.Sequence.Duration, 0f ) );
+		}
+		else if ( names.Contains( "forward" ) )
+		{
+			// Nothing of its own to play: hold the start of what the game's scripts would play (shut), rather than
+			// let the renderer run the first animation it has
+			Play( "forward", false );
+			Renderer.Sequence.PlaybackRate = 0;
 		}
 		sinceCheck = Game.Random.Float( 0f, 0.5f );
 	}

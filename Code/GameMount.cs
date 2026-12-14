@@ -910,7 +910,7 @@ public sealed partial class GameMount : BaseGameMount
 			if ( !propKinds.TryGetValue( file, out kind ) )
 			{
 				int bodies = 0;
-				bool jointed = false, animated = false, effect = false;
+				bool jointed = false, animated = false, effect = false, gate = false;
 				try
 				{
 					var nif = new Nif( Read( file ) );
@@ -921,11 +921,17 @@ public sealed partial class GameMount : BaseGameMount
 					animated = nif.Blocks.Any( b => b.Type is "NiTransformController" or "NiKeyframeController" )
 						|| nif.Blocks.Any( b => b.Type == "NiControllerManager" ) && NifAnimation.ReadAll( nif ).Any( q => q.Cycle == 0 && q.Tracks.Values.Any( t => t.Moves ) );
 					effect = IsEffect( nif );
+					// Forward and Backward: something the game's scripts swing open and shut, like Megaton's gate
+					if ( nif.Blocks.Any( b => b.Type == "NiControllerManager" ) )
+					{
+						var names = NifAnimation.ReadAll( nif ).Select( q => q.Name ).ToList();
+						gate = names.Contains( "Forward", StringComparer.OrdinalIgnoreCase ) && names.Contains( "Backward", StringComparer.OrdinalIgnoreCase );
+					}
 				}
 				catch ( Exception ) { }
 
 				// A ragdoll is bodies held together by joints (a skeleton); several loose bodies (a minigun's parts) fall as one
-				kind = bodies == 0 ? (effect ? PropKind.Effect : animated ? PropKind.Animated : PropKind.Static)
+				kind = bodies == 0 ? (gate ? PropKind.Animated : effect ? PropKind.Effect : animated ? PropKind.Animated : PropKind.Static)
 					: bodies > 1 && jointed ? PropKind.Ragdoll : PropKind.Dynamic;
 				propKinds[file] = kind;
 			}
