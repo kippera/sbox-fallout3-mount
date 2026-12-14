@@ -37,6 +37,13 @@ internal sealed class WeaponPrefab( WeaponStats stats, string prefix, string rig
 			weapon.WorldModelPath = worldModel;
 			weapon.HoldType = HoldFor( prefix, $"{stats.Name} {title}" );
 
+			// How it shows in the weapon list: its own name and Pip-Boy icon, in the slot of its kind as the Sandbox sorts
+			// them (0 melee, 1 pistols, 2 rifles and SMGs, 3 shotguns, snipers and heavy guns, 4 launchers and explosives)
+			weapon.DisplayName = title;
+			if ( Host.TextureNamed( player?.Icon ) is { } icon ) weapon.DisplayIcon = icon;
+			weapon.PreferredSlot = SlotFor( prefix, $"{stats.Name} {title}", player?.HasScope ?? false );
+			weapon.SlotOrder = Math.Clamp( (int)(stats.Damage / 10f), 0, 20 );
+
 			// Its ammo type, set on the prefab as the other mounts do, so its reserve and starting rounds work from the start
 			if ( player is { AmmoId: > 0 } ) weapon.PrimaryAmmoType = Host.AmmoType( player.AmmoId );
 
@@ -112,6 +119,20 @@ internal sealed class WeaponPrefab( WeaponStats stats, string prefix, string rig
 	/// with a weathered gun comes to about this. Creatures' health is the game's own, so this keeps fights as long.
 	/// </summary>
 	const float PlayerDamage = 0.6f;
+
+	static int SlotFor( string prefix, string name, bool scoped )
+	{
+		bool Named( string part ) => name?.Contains( part, StringComparison.OrdinalIgnoreCase ) ?? false;
+		return prefix switch
+		{
+			"h2h" or "1hm" or "2hm" => 0,
+			"1hp" => 1,
+			"2hl" or "1gt" or "1lm" or "1md" => 4,
+			"2hh" => 3,
+			_ when scoped || Named( "shotgun" ) || Named( "sniper" ) => 3,
+			_ => 2,
+		};
+	}
 
 	/// <summary>
 	/// How a character holds each kind of gun in third person, as the engine's hold names (WeaponHolds): the game's

@@ -366,6 +366,7 @@ public sealed partial class GameMount : BaseGameMount
 			AmmoId = Ref( "NAM0" ),
 			ReloadVariant = (char)('a' + Math.Clamp( (int)dnam[15], 0, 10 )),
 			SightFov = dnam.Length >= 32 ? BitConverter.ToSingle( dnam, 28 ) : 55f,
+			Icon = weapon.String( "ICON" ),
 			HasScope = dnam.Length > 12 && (dnam[12] & 0x4) != 0,
 			// Melee reach (DNAM 8, the game's own multiplier on an arm's length) and how fast attacks play (DNAM 60)
 			Reach = BitConverter.ToSingle( dnam, 8 ) is var reach && float.IsFinite( reach ) && reach > 0 ? reach : 1f,

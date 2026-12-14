@@ -86,6 +86,9 @@ public sealed class PlayerWeapon
 
 	public float SightFov { get; set; } = 55f;
 
+	/// <summary>The weapon's Pip-Boy icon (its ICON), for the weapon list.</summary>
+	public string Icon { get; set; }
+
 	/// <summary>A melee weapon's reach, as the game's multiplier of an arm's length.</summary>
 	public float Reach { get; set; } = 1f;
 

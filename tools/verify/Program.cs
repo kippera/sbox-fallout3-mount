@@ -668,6 +668,26 @@ static class Program
 			Console.WriteLine( $"  distant water: LOD height {lodWater}, default {defWater}; cells with water {withWater}, at the LOD height {atLod}, blocks {waterBlocks.Count}" );
 		}
 
+		if ( Environment.GetEnvironmentVariable( "LANDCELL" ) is { Length: > 0 } lc )
+		{
+			var xy = lc.Split( ',' ).Select( int.Parse ).ToArray();
+			Console.WriteLine( $"  world {focusWorld:x} parent {Get( wasteland, "Parent" ):x} parent flags {Get( wasteland, "ParentFlags" )} uses parent land {Get( wasteland, "UsesParentLand" )}" );
+			for ( int dy = -1; dy <= 1; dy++ )
+				for ( int dx = -1; dx <= 1; dx++ )
+				{
+					var key = (xy[0] + dx, xy[1] + dy);
+					object cell = null;
+					foreach ( DictionaryEntry ce in cells ) if ( ce.Key.Equals( key ) ) { cell = ce.Value; break; }
+					string land = "no cell";
+					if ( cell is not null )
+					{
+						try { land = readLand.Invoke( FileOf( cell ), new object[] { cell } ) is object l ? "land" : "no land"; }
+						catch ( Exception ex ) { land = "land fails: " + (ex.InnerException ?? ex).Message; }
+					}
+					Console.WriteLine( $"  cell {key}: {land}" );
+				}
+		}
+
 		// Every Wasteland object, temporary and persistent, against the archives
 		int placedTotal = 0, rawRefs = 0, withModel = 0, trees = 0, missingModel = 0, noModel = 0, unknownBase = 0, multiPart = 0, failed = 0;
 		var landFrom = new Dictionary<string, int>();

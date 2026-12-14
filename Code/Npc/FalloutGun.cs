@@ -115,8 +115,8 @@ public sealed class FalloutGun : BaseCombatWeapon
 		var parent = holder.GetBoneObject( HoldBone ) ?? GameObject;
 		var go = new GameObject( parent, true, "Fallout world model" );
 		go.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
-		// The game's guns point along +Y; a hand holds a weapon pointing along its +X
-		go.LocalTransform = new global::Transform( Vector3.Zero, Rotation.FromYaw( -90f ) );
+		// The game's guns point along +Y and its melee weapons up along +Z; a hand holds a weapon pointing along its +X
+		go.LocalTransform = new global::Transform( Vector3.Zero, Kind == WeaponKind.Gun ? Rotation.FromYaw( -90f ) : Rotation.FromPitch( 90f ) );
 		go.AddComponent<ModelRenderer>().Model = model;
 		WorldModel = go;
 	}
@@ -207,6 +207,12 @@ public sealed class FalloutGun : BaseCombatWeapon
 
 	FalloutViewModel View => ViewModel.IsValid() ? ViewModel.GetComponent<FalloutViewModel>() : null;
 
+	/// <summary>The holder's own attack animation (a third-person swing or throw), as the engine's melee weapons start it.</summary>
+	void HolderAttack()
+	{
+		if ( HolderRenderer is { } holder ) holder.Set( "b_attack", true );
+	}
+
 	/// <summary>
 	/// A swing (or a punch): right and left in turn, or the power attack; the blow lands when the animation says, on
 	/// whatever's at arm's reach in front: the weapon's damage (twice for a power attack), its impact and sound.
@@ -217,6 +223,7 @@ public sealed class FalloutGun : BaseCombatWeapon
 		var clip = power ? "power" : (leftNext ? "fire2" : "fire");
 		leftNext = !power && !leftNext;
 		View?.PlayAttack( clip );
+		HolderAttack();
 		if ( Gun.Effects is { FireSound: > 0 } fx ) GameMount.Current?.Play( fx.FireSound, GameObject );
 
 		After( clip, power ? 0.55f : 0.3f, () =>
@@ -245,6 +252,7 @@ public sealed class FalloutGun : BaseCombatWeapon
 	{
 		if ( Gun is null || pendingAction is not null ) return;
 		View?.PlayAttack( "fire" );
+		HolderAttack();
 		After( "fire", Kind == WeaponKind.Mine ? 1.5f : 0.87f, () =>
 		{
 			if ( !this.IsValid() ) return;

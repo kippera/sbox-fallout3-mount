@@ -306,7 +306,11 @@ public sealed class WorldStreamer : Component
 	/// </summary>
 	TerrainMesh PrepareTerrain( int x, int y )
 	{
-		var land = FindLand( world, x, y ) ?? (parent is not null ? FindLand( parent, x, y ) : null);
+		// A world that uses its parent's land (Megaton's, the Wasteland's) takes the parent's first: its own cells can
+		// carry a placeholder land with no real heights, which drew nothing where the town's ground should be
+		var land = parent is not null && world.UsesParentLand
+			? FindLand( parent, x, y ) ?? FindLand( world, x, y )
+			: FindLand( world, x, y ) ?? (parent is not null ? FindLand( parent, x, y ) : null);
 		return land is { } found ? TerrainBuilder.Prepare( host, Land.Decode( found.File, found.Record ) ) : null;
 	}
 
