@@ -124,6 +124,7 @@ internal sealed class ViewModelLoader( string gunModel, IReadOnlyList<(string Cl
 		var gun = new Nif( Host.Read( gunModel ) );
 		int weaponSource = rig.Find( "Weapon" );
 		var shapes = new List<(Nif.AvObject Object, int Data, int Bone)>();
+		var gunControllers = new List<(string Node, int Controller)>();
 		void VisitGun( int block, int parent, int depth )
 		{
 			var type = gun.TypeOf( block );
@@ -136,10 +137,14 @@ internal sealed class ViewModelLoader( string gunModel, IReadOnlyList<(string Cl
 			if ( byName.ContainsKey( name ) ) name = $"{name}_{block}";
 			int at = bones.Count;
 			bones.Add( new Bone { Name = name, Parent = parent, Gun = true, GunLocal = depth == 0 ? Nif.Placement.Identity : o.Local } );
+			if ( o.Controller >= 0 ) gunControllers.Add( (name, o.Controller) );
 			byName[name] = at;
 			foreach ( int child in o.Children ) VisitGun( child, at, depth + 1 );
 		}
 		VisitGun( 0, -1, 0 );
+
+		// The gun's own moving parts (the plasma rifle's spinning bolt): controllers on its nodes, run on every clip's clock
+		ownLoop = NifAnimation.NodeLoop( gun, gunControllers );
 
 		// The gun's rest: where the first clip holds it
 		var restClip = clips.Count > 0 ? Read( clips[0].File ) : null;
@@ -201,7 +206,9 @@ internal sealed class ViewModelLoader( string gunModel, IReadOnlyList<(string Cl
 	}
 
 	/// <summary>Every bone's model-space transform for one moment of a game animation.</summary>
-	static Transform[] Solve( List<Bone> bones, FirstPersonRig rig, Sequence sequence, float time, int weaponSource, Func<string, bool> shown )
+	Sequence ownLoop;
+
+	Transform[] Solve( List<Bone> bones, FirstPersonRig rig, Sequence sequence, float time, int weaponSource, Func<string, bool> shown )
 	{
 		var pose = rig.Pose( sequence, time );
 		var model = new Transform[bones.Count];
@@ -230,6 +237,15 @@ internal sealed class ViewModelLoader( string gunModel, IReadOnlyList<(string Cl
 					if ( sequence is not null && sequence.Tracks.TryGetValue( bone.Name, out var track ) )
 					{
 						var (tp, tr) = track.Sample( time );
+						if ( tp is { } position ) p = position;
+						if ( tr is { } q ) r = new Rotation( q.X, q.Y, q.Z, q.W );
+					}
+					else if ( ownLoop is { } loop && loop.Tracks.TryGetValue( bone.Name, out var own ) )
+					{
+						// Not in the clip: the part's own looping motion, on the clip's clock
+						float span = MathF.Max( loop.Stop - loop.Start, 0.001f );
+						float at = loop.Start + ((time - (sequence?.Start ?? 0f)) % span + span) % span;
+						var (tp, tr) = own.Sample( at );
 						if ( tp is { } position ) p = position;
 						if ( tr is { } q ) r = new Rotation( q.X, q.Y, q.Z, q.W );
 					}
