@@ -239,9 +239,11 @@ internal sealed class ModelLoader( string file, bool exact = false, int shape = 
 			for ( int i = 0; i < tangents.Length; i++ ) span[i].Tangent = tangents[i];
 		}
 
-		// A model made only of particle systems (swamp gas, radiation dust) has no mesh: it loads empty, and its effect
-		// (FalloutEffect) draws it
-		if ( parsed.Batches.Count == 0 && shape < 0 && !nif.Blocks.Any( b => Nif.IsParticles( b.Type ) ) ) throw new InvalidDataException( $"{file} has nothing to draw" );
+		// A model made only of particle systems (swamp gas, radiation dust), or of add-on nodes the game hangs a shared
+		// one on (a campfire, a barrel fire, a smoke plume), has no mesh: it loads empty, and its effect (FalloutEffect)
+		// draws it
+		if ( parsed.Batches.Count == 0 && shape < 0 && !nif.Blocks.Any( b => Nif.IsParticles( b.Type ) || b.Type == "BSValueNode" ) )
+			throw new InvalidDataException( $"{file} has nothing to draw" );
 		if ( points.Count > 0 ) parsed.HavokMaterial = nif.HavokMaterial();
 		return parsed;
 	}
