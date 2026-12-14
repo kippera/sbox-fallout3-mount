@@ -125,16 +125,34 @@ float g_flVertexAlpha < Default( 0.0 ); Range( 0.0, 1.0 ); >;
 float g_flUnlit < Default( 0.0 ); Range( 0.0, 1.0 ); >;
 float4 g_vFalloff < Default4( 1.0, 0.0, 1.0, 1.0 ); >;
 float g_flNormalGreen < Default( 1.0 ); Range( -1.0, 1.0 ); >;
+float3 g_vEmissiveTint < Default3( 1.0, 1.0, 1.0 ); >; // unlit cards: emissive colour × multiplier (white when the game's is black)
+
+// Set per object by an effect playing its own controllers (FalloutEffect); the defaults leave everything as it is
+float4 g_vFxUv < Attribute( "FalloutUv" ); Default4( 1.0, 1.0, 0.0, 0.0 ); >;       // texture stretch u, v and move u, v
+float3 g_vFxUvRot < Attribute( "FalloutUvRot" ); Default3( 0.0, 0.5, 0.5 ); >;    // texture turn (radians) and its centre u, v
+float g_flFxAlpha < Attribute( "FalloutAlpha" ); Default( 1.0 ); >;               // animated opacity times the effect's fade
+float4 g_vFxTint < Attribute( "FalloutTint" ); Default4( 1.0, 1.0, 1.0, 0.0 ); >; // animated glow colour; w = 1 replaces g_vEmissiveTint
 
 [shader( "pixel" )] float4 MainPs( PixelInput i ) : SV_Target0
 {
-	float2 uv = i.vTextureCoords.xy;
+	// The texture's placement as Gamebryo's "Max" method has it: stretched and turned about its centre, then moved
+	float2 d = ( i.vTextureCoords.xy - g_vFxUvRot.yz ) * g_vFxUv.xy;
+	float c = cos( g_vFxUvRot.x ), s = sin( g_vFxUvRot.x );
+	float2 uv = float2( d.x * c - d.y * s, d.x * s + d.y * c ) + g_vFxUvRot.yz + g_vFxUv.zw;
 	float4 texel = g_tColor.Sample( g_sSurface, uv );
 	// Vertex colours are stored in gamma; alpha is linear either way
 	float4 meshColor = i.vFalloutColor;
 
 	// Opacity as the game works it out: texture alpha times the material's alpha times, if asked, vertex alpha
 	texel.a *= g_flAlpha * lerp( 1.0, meshColor.a, g_flVertexAlpha );
+#if ( FALLOUT_BLEND == 1 || FALLOUT_BLEND == 2 || FALLOUT_BLEND == 3 )
+	// See-through surfaces also fade by the effect's opacity and the renderer tint's alpha; solid and cut-out ones never do
+	texel.a *= g_flFxAlpha * i.vVertexColor.a;
+#endif
+
+	// Unlit cards are coloured by their glow: the material's emissive, or an effect's animated one. Worked in gamma
+	// space, as the game did.
+	float3 fxTint = lerp( g_vEmissiveTint, g_vFxTint.rgb, g_vFxTint.w );
 
 	// Unlit cards fade with the angle they're seen at: start/stop are cosines, with an opacity for each
 	if ( g_flUnlit > 0.5 )
@@ -150,11 +168,13 @@ float g_flNormalGreen < Default( 1.0 ); Range( -1.0, 1.0 ); >;
 #if ( FALLOUT_BLEND == 3 )
 	// Darken what's behind by the texture, fading back to no change where it's transparent
 	float3 tint = texel.rgb * lerp( float3( 1, 1, 1 ), SrgbGammaToLinear( meshColor.rgb ), g_flVertexColors );
+	if ( g_flUnlit > 0.5 ) tint *= saturate( fxTint );
 	return float4( lerp( float3( 1, 1, 1 ), tint, texel.a ) * i.vVertexColor.rgb, 1 );
 #elif ( FALLOUT_BLEND == 2 )
 	// The game added glows in gamma space, where a 0.3 lift is subtle; the same value added to linear light is about
 	// four times brighter. Work it out in gamma space and convert, so stacked glow spheres stay a soft haze.
 	float3 gammaColour = pow( max( texel.rgb, 0 ), 1.0 / 2.2 ) * lerp( float3( 1, 1, 1 ), meshColor.rgb, g_flVertexColors );
+	if ( g_flUnlit > 0.5 ) gammaColour *= fxTint;
 	float3 added = pow( saturate( gammaColour * texel.a ), 2.2 );
 	return float4( added * i.vVertexColor.rgb, 1 );
 #endif
@@ -162,9 +182,10 @@ float g_flNormalGreen < Default( 1.0 ); Range( -1.0, 1.0 ); >;
 	// Times the per-instance tint once, so ModelRenderer.Tint still works
 	float3 albedo = texel.rgb * lerp( float3( 1, 1, 1 ), SrgbGammaToLinear( meshColor.rgb ), g_flVertexColors ) * i.vVertexColor.rgb;
 
-	// Unlit surfaces show their texture as it is
+	// Unlit surfaces show their texture as it is, tinted by their glow
 	if ( g_flUnlit > 0.5 )
 	{
+		albedo = SrgbGammaToLinear( saturate( SrgbLinearToGamma( max( albedo, 0 ) ) * fxTint ) );
 #if ( FALLOUT_BLEND == 1 )
 		return float4( albedo, texel.a );
 #else

@@ -25,6 +25,20 @@ sealed class Sequence
 	/// </summary>
 	public Dictionary<string, List<(float Time, bool Visible)>> Visibility = new( StringComparer.OrdinalIgnoreCase );
 
+	/// <summary>
+	/// Everything the sequence drives, as the file lists it: node transforms and visibility, and on effects the
+	/// texture scrolls, opacity and glow colour of shapes' properties, and particle emitters' birth rates.
+	/// </summary>
+	public List<Controlled> Blocks = new();
+
+	/// <summary>
+	/// One thing a sequence drives: the node (or shape) it belongs to, the property type on a shape
+	/// ("NiTexturingProperty", "NiMaterialProperty"), the controller type, which part of it ("0-0-TT_TRANSLATE_U",
+	/// "SELF_ILLUM", an emitter's name), the interpolator's role ("BirthRate", "EmitterActive"), the interpolator
+	/// holding the keys, and the controller it stands in for.
+	/// </summary>
+	public sealed record Controlled( string Node, string PropertyType, string ControllerType, string ControllerId, string InterpolatorId, int Interpolator, int Controller );
+
 	/// <summary>Whether a node is shown at <paramref name="time"/>, or null if this animation doesn't say.</summary>
 	public bool? VisibleAt( string node, float time )
 	{
@@ -54,6 +68,9 @@ abstract class Track
 	public static bool Unset( float v ) => !float.IsFinite( v ) || MathF.Abs( v ) > 1e30f;
 
 	public abstract (Vector3? Position, Quaternion? Rotation) Sample( float time );
+
+	/// <summary>Whether it moves or turns its bone at all, rather than only scaling it (which bones can't show).</summary>
+	public virtual bool Moves => true;
 }
 
 /// <summary>A rotation as stored in the files: w, x, y, z, applied as R·v like node rotations.</summary>
@@ -99,9 +116,15 @@ sealed class KeyTrack : Track
 {
 	public Vector3? Position;
 	public Quaternion? Rotation;
+
+	/// <summary>A constant uniform scale from the interpolator, and scale keys from the data (flashes pulse, sparks grow).</summary>
+	public float? Scale;
+	public FloatKeys Scales;
 	public List<(float Time, Vector3 Value)> Positions = new();
 	public List<(float Time, Quaternion Value)> Rotations = new();
 	public List<(float Time, float Value)>[] EulerAxes;
+
+	public override bool Moves => Position is not null || Rotation is not null || Positions.Count > 0 || Rotations.Count > 0 || EulerAxes is not null;
 
 	public override (Vector3?, Quaternion?) Sample( float time )
 	{
@@ -116,6 +139,17 @@ sealed class KeyTrack : Track
 		}
 
 		return (position, rotation);
+	}
+
+	/// <summary>The node's uniform scale at a time, or null if the track doesn't say.</summary>
+	public float? SampleScale( float time ) => Scales?.Evaluate( time ) ?? Scale;
+
+	/// <summary>The three Euler angles (radians) at a time, for tracks keyed that way; null otherwise.</summary>
+	public Vector3? SampleEuler( float time )
+	{
+		if ( EulerAxes is null ) return null;
+		float Axis( int i ) => EulerAxes[i].Count > 0 ? Interpolate( EulerAxes[i], time, ( a, b, t ) => a + (b - a) * t ) : 0f;
+		return new Vector3( Axis( 0 ), Axis( 1 ), Axis( 2 ) );
 	}
 
 	static T Interpolate<T>( List<(float Time, T Value)> keys, float time, Func<T, T, float, T> lerp )
@@ -249,12 +283,14 @@ static class NifAnimation
 			for ( int i = 0; i < count; i++ )
 			{
 				int interpolator = r.Int();
-				r.Int(); // controller
+				int controller = r.Int();
 				r.Byte(); // priority
 				string node = nif.String( r.Int() );
-				r.Int(); // property type
+				string propertyType = nif.String( r.Int() );
 				string controllerType = nif.String( r.Int() );
-				r.Skip( 8 ); // controller id, interpolator id
+				string controllerId = nif.String( r.Int() );
+				string interpolatorId = nif.String( r.Int() );
+				sequence.Blocks.Add( new Sequence.Controlled( node, propertyType, controllerType, controllerId, interpolatorId, interpolator, controller ) );
 				if ( node is null ) continue;
 				if ( controllerType == "NiVisController" ) shown.Add( (node, interpolator) );
 				else controlled.Add( (node, interpolator) );
@@ -292,33 +328,9 @@ static class NifAnimation
 		return null;
 	}
 
-	/// <summary>
-	/// A visibility track: NiBoolInterpolator holds a constant (byte 0) and its NiBoolData (keys: count, key type, then
-	/// time and a byte each), or -1 for none.
-	/// </summary>
-	static List<(float, bool)> ReadVisibility( Nif nif, int block )
-	{
-		if ( nif.TypeOf( block ) != "NiBoolInterpolator" ) return null;
-		var r = nif.Open( block );
-		bool constant = r.Byte() != 0;
-		int data = r.Int();
-		var keys = new List<(float, bool)>();
-		if ( nif.TypeOf( data ) == "NiBoolData" )
-		{
-			var d = nif.Open( data );
-			int count = (int)d.UInt();
-			uint kind = count > 0 ? d.UInt() : 0;
-			for ( int i = 0; i < count && i < 4096; i++ )
-			{
-				float time = d.Float();
-				bool value = d.Byte() != 0;
-				if ( kind == 2 ) d.Skip( 2 ); // quadratic keys carry tangents
-				keys.Add( (time, value) );
-			}
-		}
-		if ( keys.Count == 0 ) keys.Add( (float.MinValue, constant) );
-		return keys;
-	}
+	/// <summary>A visibility track from a NiBoolInterpolator (see <see cref="NifInterpolator.ReadBool"/>), or null for any other source.</summary>
+	static List<(float, bool)> ReadVisibility( Nif nif, int block ) =>
+		nif.TypeOf( block ) == "NiBoolInterpolator" ? NifInterpolator.ReadBool( nif, block ) : null;
 
 	/// <summary>
 	/// The animation a model's nodes carry on their own controllers (no controller manager): every NiTransformController
@@ -342,7 +354,8 @@ static class NifAnimation
 					r.UShort(); r.Float(); r.Float();
 					float start = r.Float(), stop = r.Float();
 					r.Int(); // target
-					if ( node is not null && ReadTrack( nif, r.Int() ) is { } track )
+					// Scale-only tracks (a glow's pulse) don't make a clip: the bones it would bake can't scale
+					if ( node is not null && ReadTrack( nif, r.Int() ) is { Moves: true } track )
 					{
 						sequence.Tracks[node] = track;
 						sequence.Start = MathF.Min( sequence.Start, start );
@@ -356,7 +369,8 @@ static class NifAnimation
 		return sequence;
 	}
 
-	static Track ReadTrack( Nif nif, int block )
+	/// <summary>A node's motion from its interpolator: keyframes (positions, rotations, scale) or a B-spline. Null if it moves nothing.</summary>
+	internal static Track ReadTrack( Nif nif, int block )
 	{
 		switch ( nif.TypeOf( block ) )
 		{
@@ -366,12 +380,15 @@ static class NifAnimation
 					var track = new KeyTrack();
 					var t = new Vector3( r.Float(), r.Float(), r.Float() );
 					var q = new Quaternion( r.Float(), r.Float(), r.Float(), r.Float() );
-					r.Float(); // scale
+					float scale = r.Float();
 					int data = r.Int();
 					if ( !Unset( t.x ) ) track.Position = t;
 					if ( !Unset( q.W ) ) track.Rotation = q.Normal;
+					if ( !Unset( scale ) ) track.Scale = scale;
 					ReadKeys( nif, data, track );
-					return track.Position is null && track.Rotation is null && track.Positions.Count == 0 && track.Rotations.Count == 0 && track.EulerAxes is null ? null : track;
+					// A constant scale of 1 changes nothing, so it alone doesn't make a track
+					bool scales = track.Scales is not null || track.Scale is { } s && MathF.Abs( s - 1f ) > 1e-4f;
+					return track.Position is null && track.Rotation is null && track.Positions.Count == 0 && track.Rotations.Count == 0 && track.EulerAxes is null && !scales ? null : track;
 				}
 			case "NiBSplineCompTransformInterpolator":
 			case "NiBSplineTransformInterpolator":
@@ -475,6 +492,13 @@ static class NifAnimation
 				track.Positions.Add( (time, new Vector3( r.Float(), r.Float(), r.Float() )) );
 				if ( type == 2 ) r.Skip( 24 ); else if ( type == 3 ) r.Skip( 12 );
 			}
+		}
+
+		// Then the scale keys
+		if ( r.Position < nif.Blocks[block].Offset + nif.Blocks[block].Size )
+		{
+			var scales = FloatKeys.Read( ref r );
+			if ( scales.Count > 0 ) track.Scales = scales;
 		}
 	}
 }

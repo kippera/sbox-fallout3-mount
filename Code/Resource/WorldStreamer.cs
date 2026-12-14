@@ -35,8 +35,11 @@ public sealed class WorldStreamer : Component
 		public TerrainMesh Mesh;
 	}
 
-	/// <summary>An object waiting for its model to finish loading before it's placed.</summary>
-	readonly record struct Pending( Placed Item, GameMount.BaseForm Form, string Path, bool Door );
+	/// <summary>
+	/// An object waiting for its model to finish loading before it's placed, and for an effect, for its description and
+	/// shapes too (<see cref="Warm"/>).
+	/// </summary>
+	readonly record struct Pending( Placed Item, GameMount.BaseForm Form, string Path, bool Door, Task Effect );
 
 	/// <summary>One grid cell's progress: Reading (on a worker), then Building (a frame at a time), then Live.</summary>
 	sealed class Slot
@@ -64,6 +67,9 @@ public sealed class WorldStreamer : Component
 
 	/// <summary>Models loading or loaded, shared by every cell that places them.</summary>
 	readonly Dictionary<string, Task<Model>> models = new( StringComparer.OrdinalIgnoreCase );
+
+	/// <summary>Effects being read and their shapes loaded, shared by every cell that places them.</summary>
+	readonly Dictionary<string, Task> effects = new( StringComparer.OrdinalIgnoreCase );
 	bool navigation;
 
 	/// <summary>Whether a cell is fully built: its land, water and every object.</summary>
@@ -328,11 +334,39 @@ public sealed class WorldStreamer : Component
 		if ( form.Type == "PWAT" && Placement.PlaceWater( host, item, form, slot.Root ) ) return;
 
 		// Trees are grown from their SpeedTree description; everything else is a mounted NIF
+		var placed = form.Type is "TREE" or "DOOR" ? null : host.PlacedModel( form.Model );
 		var path = form.Type == "TREE" ? host.TreeModelPath( form, item.Id )
-			: form.Type == "DOOR" ? host.StaticModelPath( form.Model ) : host.PlacedModel( form.Model )?.Path;
+			: form.Type == "DOOR" ? host.StaticModelPath( form.Model ) : placed?.Path;
 		if ( path is null ) return;
 		Load( path );
-		slot.Pending.Add( new Pending( item, form, path, form.Type == "DOOR" ) );
+		var effect = placed?.Kind == GameMount.PropKind.Effect ? Warm( path ) : null;
+		slot.Pending.Add( new Pending( item, form, path, form.Type == "DOOR", effect ) );
+	}
+
+	/// <summary>
+	/// Gets a placed effect ready off the main thread: its description read on a worker, then each of its shapes'
+	/// models loaded the streamed way, so placing it (<see cref="FalloutEffect"/>) only picks up what's done.
+	/// </summary>
+	Task Warm( string path )
+	{
+		if ( !effects.TryGetValue( path, out var task ) ) effects[path] = task = WarmAsync( path );
+		return task;
+	}
+
+	async Task WarmAsync( string path )
+	{
+		var description = await GameTask.RunInThreadAsync( () => host.Effect( path ) );
+		if ( !ThreadSafe.IsMainThread ) await GameTask.MainThread();
+		if ( description is null || description.Skinned ) return;
+
+		var shapes = new List<Task<Model>>();
+		foreach ( var shape in description.Shapes ) shapes.Add( Load( host.ShapePath( path, shape.Block ) ) );
+		foreach ( var shape in shapes )
+		{
+			// A shape that fails is left out when the effect is built; the rest still play
+			try { await shape; }
+			catch ( Exception ) { }
+		}
 	}
 
 	Task<Model> Load( string path )
@@ -345,7 +379,7 @@ public sealed class WorldStreamer : Component
 	bool Place( Slot slot, Pending pending )
 	{
 		var task = Load( pending.Path );
-		if ( !task.IsCompleted ) return false;
+		if ( !task.IsCompleted || pending.Effect is { IsCompleted: false } ) return false;
 		if ( !task.IsCompletedSuccessfully || task.Result is not { IsError: false } model ) return true;
 
 		try

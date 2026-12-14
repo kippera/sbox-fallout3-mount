@@ -7,7 +7,11 @@ namespace Fallout;
 /// grouped by material. Skinned shapes are placed in their bind pose.
 /// </summary>
 /// <param name="exact">For standing in a level: collide with the exact surface, which only works for things that never move.</param>
-internal sealed class ModelLoader( string file, bool exact = false ) : ResourceLoader<GameMount>
+/// <param name="shape">
+/// Just this one shape (by block number), in its own space and without collision: an effect plays each of its shapes
+/// as its own renderer, moved, faded and scrolled separately (see <see cref="FalloutEffect"/>).
+/// </param>
+internal sealed class ModelLoader( string file, bool exact = false, int shape = -1 ) : ResourceLoader<GameMount>
 {
 	struct Vertex
 	{
@@ -34,6 +38,9 @@ internal sealed class ModelLoader( string file, bool exact = false ) : ResourceL
 		public BBox Bounds = new() { Mins = float.MaxValue, Maxs = float.MinValue };
 		public bool Havok;
 		public uint? HavokMaterial;
+
+		/// <summary>An effect shape's blend mode (<see cref="GameMount.EffectShapeBlendMode"/>), -1 for the surface's own.</summary>
+		public int Blend = -1;
 	}
 
 	/// <summary>Props longer than this, in inches (about 2.5 metres), collide with their real shape instead of a hull.</summary>
@@ -46,7 +53,11 @@ internal sealed class ModelLoader( string file, bool exact = false ) : ResourceL
 	protected override ResourceLoader ResolveChild( string name, out ResourceType type )
 	{
 		type = ResourceType.Model;
-		if ( exact ) return null;
+		if ( exact || shape >= 0 ) return null;
+		// "shape_<block>.vmdl": one shape of an effect in its own space
+		if ( name.StartsWith( "shape_", StringComparison.OrdinalIgnoreCase ) && name.EndsWith( ".vmdl", StringComparison.OrdinalIgnoreCase )
+			&& int.TryParse( name[6..^5], out int block ) && block >= 0 )
+			return new ModelLoader( file, shape: block ) { Flags = ResourceFlags.DeveloperOnly };
 		if ( name.Equals( "static.vmdl", StringComparison.OrdinalIgnoreCase ) ) return new ModelLoader( file, true ) { Flags = ResourceFlags.DeveloperOnly };
 		// "door.vmdl": the same door with its nodes as bones and its own Open/Close animations
 		if ( name.Equals( "door.vmdl", StringComparison.OrdinalIgnoreCase ) ) return new DoorLoader( file ) { Flags = ResourceFlags.DeveloperOnly };
@@ -106,7 +117,7 @@ internal sealed class ModelLoader( string file, bool exact = false ) : ResourceL
 	/// <summary>The NIF's visible shapes as vertex and index lists per surface, plus collision points. No engine resources.</summary>
 	Parsed Parse()
 	{
-		var nif = new Nif( Host.Read( file ) );
+		var nif = shape >= 0 ? Host.EffectNif( file ) ?? new Nif( Host.Read( file ) ) : new Nif( Host.Read( file ) );
 		var parsed = new Parsed();
 		bool lod = file.StartsWith( LodFolder, StringComparison.OrdinalIgnoreCase );
 		bool cutOutLod = lod && (file.Contains( "\\blocks\\", StringComparison.OrdinalIgnoreCase ) || file.Contains( "\\trees\\", StringComparison.OrdinalIgnoreCase ));
@@ -144,7 +155,19 @@ internal sealed class ModelLoader( string file, bool exact = false ) : ResourceL
 				shapes.Add( (block, o, dataBlock, skinBlock, placement) );
 		}
 
-		Visit( 0, Nif.Placement.Identity, 0 );
+		if ( shape >= 0 )
+		{
+			// One shape where it stands in its own space: the effect's objects carry its placement
+			if ( Nif.IsShape( nif.TypeOf( shape ) ) )
+			{
+				var o = nif.ReadObject( shape, out int dataBlock, out int skinBlock );
+				shapes.Add( (shape, o, dataBlock, skinBlock, Nif.Placement.Identity) );
+			}
+		}
+		else
+		{
+			Visit( 0, Nif.Placement.Identity, 0 );
+		}
 
 		foreach ( var (block, o, dataBlock, skinBlock, placement) in shapes )
 		{
@@ -163,6 +186,14 @@ internal sealed class ModelLoader( string file, bool exact = false ) : ResourceL
 				place = bind;
 
 			var surface = nif.ReadSurface( o.Properties );
+			// An effect shape whose opacity is animated gets it from its renderer, so its material starts fully opaque,
+			// and if it's also alpha-tested it stays blended so the opacity can show
+			if ( shape >= 0 )
+			{
+				bool fades = nif.ShapeProperties( o.Properties ).Material is var material and >= 0 && nif.HasController( material, "NiAlphaController" );
+				if ( fades ) surface = surface with { Alpha = 1f };
+				parsed.Blend = GameMount.EffectShapeBlendMode( surface, fades );
+			}
 			// Distant buildings and trees share atlases whose windows and edges are cut out; the game's distant shader
 			// tests their alpha without the file saying so. Distant terrain is left solid.
 			if ( cutOutLod ) surface = surface with { AlphaTest = true, AlphaThreshold = 0.5f };
@@ -207,7 +238,7 @@ internal sealed class ModelLoader( string file, bool exact = false ) : ResourceL
 			for ( int i = 0; i < tangents.Length; i++ ) span[i].Tangent = tangents[i];
 		}
 
-		if ( parsed.Batches.Count == 0 ) throw new InvalidDataException( $"{file} has nothing to draw" );
+		if ( parsed.Batches.Count == 0 && shape < 0 ) throw new InvalidDataException( $"{file} has nothing to draw" );
 		if ( points.Count > 0 ) parsed.HavokMaterial = nif.HavokMaterial();
 		return parsed;
 	}
@@ -218,7 +249,7 @@ internal sealed class ModelLoader( string file, bool exact = false ) : ResourceL
 		var merged = new Dictionary<Material, Batch>();
 		foreach ( var (surface, batch) in parsed.Batches )
 		{
-			var material = Host.GetMaterial( surface );
+			var material = Host.GetMaterial( surface, parsed.Blend );
 			if ( !merged.TryGetValue( material, out var into ) )
 			{
 				merged[material] = batch;
@@ -241,6 +272,9 @@ internal sealed class ModelLoader( string file, bool exact = false ) : ResourceL
 			builder.AddMesh( mesh );
 		}
 		built = true;
+
+		// An effect's shape is only drawn: bullets and players pass through glows and sprays
+		if ( shape >= 0 ) return builder.Create();
 
 		var points = parsed.Points;
 		var pointIndices = parsed.PointIndices;

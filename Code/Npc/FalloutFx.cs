@@ -7,14 +7,33 @@ namespace Fallout;
 internal static class FalloutFx
 {
 	/// <summary>Effect models point along the game's forward (+Y); this turns that onto a direction.</summary>
-	static Rotation Facing( Vector3 direction ) => Rotation.LookAt( direction.IsNearZeroLength ? Vector3.Forward : direction ) * Rotation.FromYaw( -90 );
+	internal static Rotation Facing( Vector3 direction ) => Rotation.LookAt( direction.IsNearZeroLength ? Vector3.Forward : direction ) * Rotation.FromYaw( -90 );
 
-	/// <summary>An effect model at a point, facing a direction, gone after <paramref name="life"/> seconds.</summary>
-	public static GameObject Model( string path, Vector3 at, Vector3 direction, float life, float fade = 0f )
+	/// <summary>
+	/// Explosions stand on what they hit: their up (+Z, which their smoke and shrapnel are built around) along the
+	/// surface's normal, so a blast on the ground is upright. Their falling parts keep the world's down regardless.
+	/// </summary>
+	internal static Rotation Upright( Vector3 normal )
 	{
-		if ( Application.IsDedicatedServer || string.IsNullOrEmpty( path ) || global::Sandbox.Model.Load( path ) is not { IsError: false } model ) return null;
+		var up = normal.IsNearZeroLength ? Vector3.Up : normal.Normal;
+		var side = MathF.Abs( up.z ) > 0.99f ? Vector3.Forward : Vector3.Up;
+		var forward = (side - up * Vector3.Dot( side, up )).Normal;
+		return Rotation.LookAt( forward, up );
+	}
 
-		var go = new GameObject( true, "Fallout effect" ) { NetworkMode = NetworkMode.Never, WorldPosition = at, WorldRotation = Facing( direction ) };
+	/// <summary>
+	/// An effect model at a point, turned as given, gone after <paramref name="life"/> seconds and faded over the last
+	/// <paramref name="fade"/>. It plays its own animation (<see cref="FalloutEffect"/>); a model that can't is shown
+	/// still. With <paramref name="follow"/> it moves along with something (a muzzle flash with the gun).
+	/// </summary>
+	public static GameObject Model( string path, Vector3 at, Rotation rotation, float life, float fade, Func<Transform> follow = null )
+	{
+		if ( Application.IsDedicatedServer || string.IsNullOrEmpty( path ) ) return null;
+		if ( FalloutEffect.Spawn( path, new Transform( at, rotation ), life, fade, follow ) is { } effect ) return effect.GameObject;
+		if ( global::Sandbox.Model.Load( path ) is not { IsError: false } model ) return null;
+
+		var go = new GameObject( true, "Fallout effect" ) { NetworkMode = NetworkMode.Never, WorldPosition = at, WorldRotation = rotation };
+		go.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
 		var renderer = go.AddComponent<ModelRenderer>();
 		renderer.Model = model;
 		renderer.RenderType = ModelRenderer.ShadowRenderType.Off;
@@ -22,14 +41,28 @@ internal static class FalloutFx
 		return go;
 	}
 
-	/// <summary>A beam model stretched from one point to another, as the game draws a laser.</summary>
+	/// <summary>
+	/// A muzzle flash: shown for the projectile's flash time, then gone at once. The flash's own spin and scroll run
+	/// on the game's clock, so each short flash catches a different moment of it, as in the game.
+	/// </summary>
+	public static void Muzzle( WeaponEffects effects, Vector3 at, Vector3 direction, Func<Transform> follow = null )
+	{
+		if ( effects?.MuzzleModel is not { } model ) return;
+		Model( model, at, Facing( direction ), effects.MuzzleTime, 0f, follow );
+	}
+
+	/// <summary>
+	/// A beam model stretched from one point to another, as the game draws a laser: its length is where its "BeamEnd"
+	/// node sits (else the model's own length), and it fades over the projectile's fade time.
+	/// </summary>
 	public static GameObject Beam( string path, Vector3 from, Vector3 to, float fade )
 	{
-		var go = Model( path, from, to - from, fade, fade );
+		var go = Model( path, from, Facing( to - from ), fade, fade );
 		if ( go is null ) return null;
 
 		// The model runs along its own Y; stretch that to the beam's length
-		float length = go.GetComponent<ModelRenderer>().Model.Bounds.Size.y;
+		float length = go.GetComponent<FalloutEffect>()?.Description?.BeamEnd is { } end ? end.y * GameMount.Scale
+			: global::Sandbox.Model.Load( path ) is { IsError: false } model ? model.Bounds.Size.y : 0f;
 		if ( length > 0.01f ) go.WorldScale = new Vector3( 1f, from.Distance( to ) / length, 1f );
 		return go;
 	}
@@ -80,7 +113,20 @@ internal static class FalloutFx
 		string model = slot < models.Length ? models[slot] : models.FirstOrDefault( m => m is not null );
 		uint sound = slot < sounds.Length ? sounds[slot] : sounds.FirstOrDefault( s => s != 0 );
 
-		Model( model, tr.HitPosition + tr.Normal, tr.Normal, effects.ImpactTime, effects.ImpactTime * 0.5f );
+		// Each surface's impact has its own time and facing: out of the surface, back along the shot, or the shot
+		// bounced off the surface (sprays of dirt and sparks)
+		float life = slot < (effects.ImpactTimes?.Length ?? 0) && effects.ImpactTimes[slot] > 0f ? effects.ImpactTimes[slot] : effects.ImpactTime;
+		int orientation = slot < (effects.ImpactOrientations?.Length ?? 0) ? effects.ImpactOrientations[slot] : 0;
+		var facing = orientation switch
+		{
+			1 => -tr.Direction,
+			2 => tr.Direction - tr.Normal * 2f * Vector3.Dot( tr.Direction, tr.Normal ),
+			_ => tr.Normal,
+		};
+
+		// Impacts that fade themselves (opacity or visibility keys) need no fade of ours
+		bool selfFading = model is not null && GameMount.Current?.Effect( model ) is { SelfFading: true };
+		Model( model, tr.HitPosition + tr.Normal, Facing( facing ), life, selfFading ? 0f : life * 0.5f );
 		GameMount.Current?.Play( sound, tr.HitPosition );
 	}
 
@@ -88,14 +134,22 @@ internal static class FalloutFx
 	public static void Explosion( WeaponEffects effects, Vector3 at, Vector3 normal, float radius )
 	{
 		if ( effects is null ) return;
-		Model( effects.ExplosionModel, at, normal, 2f, 1f );
+
+		// An explosion lasts as long as its sequence (a frag grenade five seconds); one without plays two
+		float life = 2f, fade = 1f;
+		if ( effects.ExplosionModel is { } path && GameMount.Current?.Effect( path ) is { } read )
+		{
+			if ( read.Sequence is not null ) life = Math.Clamp( read.Length, 0.5f, 15f );
+			fade = read.SelfFading ? 0f : life * 0.5f;
+		}
+		Model( effects.ExplosionModel, at, Upright( normal ), life, fade );
 		GameMount.Current?.Play( effects.ExplosionSound, at );
 		GameMount.Current?.Play( effects.ExplosionSound2, at );
 		Flash( at, effects.ExplosionLight, MathF.Max( radius * 2f, 128f ), 0.6f );
 	}
 }
 
-/// <summary>Removes an effect after its time, fading it (its tint, or its light) over the last part of it.</summary>
+/// <summary>Removes an effect after its time, fading it (its tint's opacity, or its light) over the last part of it.</summary>
 internal sealed class FxFade : Component
 {
 	TimeUntil gone;
@@ -124,8 +178,8 @@ internal sealed class FxFade : Component
 		if ( fade <= 0f ) return;
 		float left = Math.Clamp( gone.Relative / fade, 0f, 1f );
 
-		// Additive effects fade by darkening: black adds nothing
-		if ( model.IsValid() ) model.Tint = tint * left;
+		// The see-through shaders take the tint's alpha as opacity, so cards fade to clear rather than to black
+		if ( model.IsValid() ) model.Tint = tint.WithAlpha( left );
 		if ( light.IsValid() ) light.LightColor = colour * left;
 	}
 }

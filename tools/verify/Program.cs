@@ -80,7 +80,7 @@ static class Program
 		var t = v.GetType();
 		var parts = new List<string>();
 		foreach ( var f in t.GetFields( BindingFlags.Public | BindingFlags.Instance ) ) parts.Add( $"{f.Name}={Short( f.GetValue( v ) )}" );
-		foreach ( var p in t.GetProperties( BindingFlags.Public | BindingFlags.Instance ) ) if ( p.GetIndexParameters().Length == 0 && p.Name != "EqualityContract" && p.PropertyType != t && t.Name == "Placement" ) parts.Add( $"{p.Name}={Short( p.GetValue( v ) )}" );
+		foreach ( var p in t.GetProperties( BindingFlags.Public | BindingFlags.Instance ) ) if ( p.GetIndexParameters().Length == 0 && p.Name != "EqualityContract" && p.PropertyType != t && t.Name is "Placement" or "Matrix3" ) parts.Add( $"{p.Name}={Short( p.GetValue( v ) )}" );
 		return "{" + string.Join( " ", parts ) + "}";
 	}
 
@@ -623,6 +623,541 @@ static class Program
 		}
 	}
 
+	/// <summary>Whether an archive path is in the effect folders: meshes\(dlc*\)?(effects|projectiles|mps)\.</summary>
+	/// <summary>
+	/// Every particle system in the archives read into its effect description (emitters, modifiers, controllers, atlas),
+	/// the add-on nodes of the effect set resolved through ADDN records, and the worked examples simulated offline.
+	/// </summary>
+	static void CheckParticles( Assembly asm, Dictionary<string, object> files, MethodInfo read, Type nifType, string game, string[] masters, SortedSet<string> effectSet )
+	{
+		var effectType = asm.GetType( "Fallout.Formats.NifEffect", true );
+		var readEffect = effectType.GetMethod( "Read", BF );
+		var esmType = asm.GetType( "Fallout.Formats.EsmFile", true );
+		var recordType = asm.GetType( "Fallout.Formats.EsmRecord", true );
+		object Get( object o, string name ) => o == null ? null : o.GetType().GetField( name, BF ) is FieldInfo f ? f.GetValue( o ) : o.GetType().GetProperty( name, BF )?.GetValue( o );
+		IList List( object o, string name ) => (IList)Get( o, name );
+		object ReadEffect( string file )
+		{
+			var nif = Activator.CreateInstance( nifType, BF, null, new object[] { read.Invoke( files[file], new object[] { file } ) }, null );
+			return readEffect.Invoke( null, new object[] { nif } );
+		}
+
+		// ADDN records: DATA index -> model, later masters winning (as the mount does)
+		var addOns = new SortedDictionary<int, string>();
+		int shortData = 0;
+		foreach ( var master in masters )
+		{
+			var path = Path.Combine( game, "Data", master );
+			if ( !File.Exists( path ) ) continue;
+			var esm = Activator.CreateInstance( esmType, BF, null, new object[] { File.OpenRead( path ), master, masters }, null );
+			foreach ( var record in (IList)esmType.GetMethod( "ReadTopGroups" ).Invoke( esm, new object[] { new HashSet<string> { "ADDN" } } ) )
+			{
+				var data = (byte[])recordType.GetMethod( "Field" ).Invoke( record, new object[] { "DATA" } );
+				var model = (string)recordType.GetMethod( "String" ).Invoke( record, new object[] { "MODL" } );
+				if ( data == null || data.Length < 4 ) { shortData++; continue; }
+				if ( string.IsNullOrWhiteSpace( model ) ) continue;
+				addOns[(int)BitConverter.ToUInt32( data, 0 )] = "meshes\\" + model.Replace( '/', '\\' ).TrimStart( '\\' );
+			}
+		}
+
+		// Every NIF holding a particle system
+		var particleFiles = new List<string>();
+		var marks = new[] { System.Text.Encoding.ASCII.GetBytes( "NiParticleSystem" ), System.Text.Encoding.ASCII.GetBytes( "BSStripParticleSystem" ) };
+		foreach ( var file in files.Keys )
+		{
+			if ( !file.EndsWith( ".nif", StringComparison.OrdinalIgnoreCase ) || !file.StartsWith( "meshes\\", StringComparison.OrdinalIgnoreCase ) ) continue;
+			var bytes = (byte[])read.Invoke( files[file], new object[] { file } );
+			foreach ( var m in marks )
+			{
+				if ( bytes.AsSpan().IndexOf( m ) < 0 ) continue;
+				particleFiles.Add( file );
+				break;
+			}
+		}
+		particleFiles.Sort( StringComparer.OrdinalIgnoreCase );
+
+		int failed = 0, systems = 0, strips = 0, worldSpace = 0, hidden = 0, resolved = 0, unresolved = 0, multiFiles = 0, multi = 0;
+		int box = 0, sphere = 0, cylinder = 0, mesh = 0, meshEmpty = 0, growFade = 0, simpleColor = 0, rotation = 0, gravityPlanar = 0, gravitySpherical = 0;
+		int drag = 0, bomb = 0, wind = 0, planar = 0, spherical = 0, parentVelocity = 0, worldAligned = 0, noEmitter = 0;
+		var atlas = new SortedDictionary<int, int>();
+		var unresolvedNames = new List<string>();
+		var unknown = new SortedDictionary<string, int>( StringComparer.Ordinal );
+		var controllers = new SortedDictionary<string, int>( StringComparer.Ordinal );
+		var errors = new Dictionary<string, int>();
+		var blends = new SortedDictionary<string, int>();
+		var particleBlend = asm.GetType( "Fallout.GameMount", true ).GetMethod( "ParticleBlendMode", BF );
+		foreach ( var file in particleFiles )
+		{
+			try
+			{
+				var effect = ReadEffect( file );
+				var problems = List( effect, "ParticleErrors" );
+				if ( problems.Count > 0 )
+				{
+					failed++;
+					foreach ( string m in problems ) errors[m] = errors.GetValueOrDefault( m ) + 1;
+				}
+				bool anyMulti = false;
+				foreach ( var def in List( effect, "Particles" ) )
+				{
+					systems++;
+					if ( (bool)Get( def, "Strip" ) ) strips++;
+					if ( (bool)Get( def, "WorldSpace" ) ) worldSpace++;
+					if ( (bool)Get( def, "Hidden" ) ) hidden++;
+					if ( (bool)Get( def, "MultiTarget" ) ) { multi++; anyMulti = true; }
+					int frames = ((Array)Get( def, "Atlas" )).Length;
+					atlas[frames] = atlas.GetValueOrDefault( frames ) + 1;
+					var emitters = List( def, "Emitters" );
+					if ( emitters.Count == 0 ) noEmitter++;
+					foreach ( var e in emitters )
+					{
+						switch ( (int)Get( e, "Kind" ) )
+						{
+							case 0: box++; break;
+							case 1: sphere++; break;
+							case 2: cylinder++; break;
+							default: mesh++; if ( ((Array)Get( e, "Triangles" )).Length == 0 ) meshEmpty++; break;
+						}
+					}
+					if ( Get( def, "GrowFade" ) != null ) growFade++;
+					if ( Get( def, "Color" ) != null ) simpleColor++;
+					if ( Get( def, "Rotation" ) != null ) rotation++;
+					foreach ( var g in List( def, "Gravity" ) )
+					{
+						if ( (uint)Get( g, "ForceType" ) == 1 ) gravitySpherical++; else gravityPlanar++;
+						if ( (bool)Get( g, "WorldAligned" ) ) worldAligned++;
+					}
+					drag += List( def, "Drag" ).Count;
+					bomb += List( def, "Bombs" ).Count;
+					planar += List( def, "Colliders" ).Count;
+					spherical += (int)Get( def, "SphericalColliders" );
+					wind += (int)Get( def, "Wind" );
+					parentVelocity += (int)Get( def, "ParentVelocity" );
+					resolved += (int)Get( def, "Resolved" );
+					foreach ( string name in List( def, "Unresolved" ) ) { unresolved++; if ( unresolvedNames.Count < 10 ) unresolvedNames.Add( Path.GetFileName( file ) + ": " + name ); }
+					foreach ( string type in List( def, "Unknown" ) ) unknown[type] = unknown.GetValueOrDefault( type ) + 1;
+					foreach ( string type in List( def, "Controllers" ) ) controllers[type] = controllers.GetValueOrDefault( type ) + 1;
+					int mode = (int)particleBlend.Invoke( null, new object[] { Get( def, "Surface" ) } );
+					var key = mode + (mode == 0 ? " cut-out" : mode == 1 ? " blend" : mode == 2 ? " add" : " multiply");
+					blends[key] = blends.GetValueOrDefault( key ) + 1;
+				}
+				if ( anyMulti ) multiFiles++;
+			}
+			catch ( Exception e )
+			{
+				failed++;
+				var m = (e.InnerException ?? e).Message;
+				errors[m] = errors.GetValueOrDefault( m ) + 1;
+			}
+		}
+
+		string Counts( SortedDictionary<int, int> d ) => "{" + string.Join( ", ", d.Select( x => $"{x.Key}:{x.Value}" ) ) + "}";
+		Console.WriteLine( $"particle files {particleFiles.Count} (failed {failed}): systems {systems} (strip {strips}), world-space {worldSpace}, hidden {hidden}, without an emitter {noEmitter}" );
+		Console.WriteLine( $"  emitters: box {box}, sphere {sphere}, cylinder {cylinder}, mesh {mesh} (without triangles {meshEmpty}); modifiers: growfade {growFade}, simplecolor {simpleColor}, rotation {rotation}, " +
+			$"gravity {gravityPlanar + gravitySpherical} (planar {gravityPlanar}/spherical {gravitySpherical}, world-aligned {worldAligned}), drag {drag}, bomb {bomb}, wind {wind}, parent velocity {parentVelocity}, " +
+			$"planar colliders {planar}, spherical colliders {spherical}" );
+		Console.WriteLine( $"  managed channels resolved {resolved} / unresolved {unresolved}" + (unresolvedNames.Count > 0 ? ": " + string.Join( "; ", unresolvedNames ) : "") );
+		Console.WriteLine( $"  atlas S: {Counts( atlas )}; blend {string.Join( ", ", blends.Select( x => $"{x.Key} {x.Value}" ) )}" );
+		Console.WriteLine( "  controllers on systems: " + string.Join( ", ", controllers.Select( x => $"{x.Key} {x.Value}" ) ) );
+		Console.WriteLine( "  unknown modifier/controller types: " + (unknown.Count == 0 ? "none" : string.Join( ", ", unknown.Select( x => $"{x.Key} {x.Value}" ) )) );
+		foreach ( var (m, c) in errors.OrderByDescending( x => x.Value ).Take( 6 ) ) Console.WriteLine( $"  ! {c} x {m}" );
+
+		// Add-on nodes of the effect set and the ADDN records they name
+		int addOnNodes = 0, addOnResolved = 0;
+		var missingIndices = new SortedSet<string>();
+		foreach ( var file in effectSet )
+		{
+			try
+			{
+				foreach ( var node in List( ReadEffect( file ), "Nodes" ) )
+				{
+					int index = (int)Get( node, "AddOn" );
+					if ( index < 0 ) continue;
+					addOnNodes++;
+					if ( addOns.TryGetValue( index, out var target ) && files.ContainsKey( target ) ) addOnResolved++;
+					else missingIndices.Add( index + " in " + Path.GetFileName( file ) );
+				}
+			}
+			catch ( Exception )
+			{
+				// Counted by the effect pass
+			}
+		}
+		Console.WriteLine( $"  multi-target systems {multi} in {multiFiles} files; add-on nodes in effect set {addOnNodes}, resolved through ADDN {addOnResolved}" +
+			(missingIndices.Count > 0 ? " (unresolved indices " + string.Join( ", ", missingIndices ) + ")" : "") + $"; ADDN records {addOns.Count}, DATA under 4 bytes {shortData}" );
+		Console.WriteLine( "  ADDN " + string.Join( ", ", new[] { 5, 7, 12, 15, 22, 34, 45, 46, 47, 80 }.Select( i => $"{i} -> {(addOns.TryGetValue( i, out var f ) ? Path.GetFileName( f ) + (files.ContainsKey( f ) ? "" : " (missing)") : "none")}" ) ) );
+
+		// Offline simulation of the worked examples
+		var simType = asm.GetType( "Fallout.ParticleSim", true );
+		var particleType = simType.GetNestedType( "Particle", BF );
+		var step = simType.GetMethod( "Step", BF );
+		var sizeOf = simType.GetMethod( "SizeOf", BF );
+		var colourAt = simType.GetMethod( "ColourAt", BF );
+		var examples = new (string File, string System, float Emit, float[] Fractions)[]
+		{
+			("meshes\\mps\\mpssparksburst01.nif", "Sparks01", 0.25f, null),
+			("meshes\\effects\\explosiongrenadefrag.nif", null, 5.0333f, new[] { 0.035f, 0.05f, 0.07f }),
+			("meshes\\effects\\explosiongenericl01.nif", null, 4.5f, null),
+			("meshes\\mps\\mpsimpactballisticddebris01.nif", null, 0.25f, null),
+			("meshes\\mps\\mpssmokemetalburn01.nif", "Smoke01", 0.25f, null),
+			("meshes\\mps\\mpsbloodsplat01.nif", null, 0.08f, null),
+			("meshes\\mps\\mpsenergyimpactgreen.nif", null, 0.25f, null),
+			("meshes\\mps\\mpsgunsparks01.nif", null, 0.04f, null),
+		};
+		string F( float v ) => v.ToString( "0.###", System.Globalization.CultureInfo.InvariantCulture );
+		string V3( object v ) => $"({F( (float)Get( v, "x" ) )}, {F( (float)Get( v, "y" ) )}, {F( (float)Get( v, "z" ) )})";
+		string V4( object v ) => $"({F( (float)Get( v, "x" ) )}, {F( (float)Get( v, "y" ) )}, {F( (float)Get( v, "z" ) )}, {F( (float)Get( v, "w" ) )})";
+		foreach ( var ex in examples )
+		{
+			if ( !files.ContainsKey( ex.File ) ) { Console.WriteLine( $"  sim {ex.File}: not found" ); continue; }
+			try
+			{
+				var effect = ReadEffect( ex.File );
+				foreach ( var def in List( effect, "Particles" ) )
+				{
+					var name = (string)Get( def, "Name" );
+					if ( ex.System != null && !string.Equals( name, ex.System, StringComparison.OrdinalIgnoreCase ) ) continue;
+					var sim = Activator.CreateInstance( simType, BF, null, new object[] { def, 12345u }, null );
+					const float dt = 1f / 60f;
+					float age = 0f, lastDeath = -1f;
+					int maxAlive = 0, firstStep = -1;
+					float? vz0 = null, vz1 = null;
+					object first = null;
+					var dyingSize = new List<string>();
+					for ( int k = 0; k < 60 * 60; k++ )
+					{
+						if ( age >= ex.Emit - 0.0001f ) simType.GetField( "Emitting" ).SetValue( sim, false );
+						age += dt;
+						step.Invoke( sim, new object[] { dt, age, age } );
+						int count = (int)Get( sim, "Count" );
+						if ( firstStep < 0 ) firstStep = (int)Get( sim, "Born" );
+						maxAlive = Math.Max( maxAlive, count );
+						var pool = (Array)Get( sim, "Pool" );
+						if ( count > 0 && first == null ) first = pool.GetValue( 0 );
+						// Vertical speed change of the first particle over half a second, from the second step
+						if ( k == 1 && count > 0 ) vz0 = (float)Get( Get( pool.GetValue( 0 ), "Velocity" ), "z" );
+						if ( k == 31 && count > 0 ) vz1 = (float)Get( Get( pool.GetValue( 0 ), "Velocity" ), "z" );
+						if ( count > 0 ) lastDeath = -1f;
+						else if ( lastDeath < 0f ) lastDeath = age;
+						if ( count == 0 && !(bool)Get( sim, "Emitting" ) ) break;
+					}
+					var line = $"  sim {Path.GetFileName( ex.File )} {name}: emit {F( ex.Emit )}s born {Get( sim, "Born" )} (first step {firstStep}), max alive {maxAlive}, all dead at {F( lastDeath )}s";
+					if ( vz0.HasValue && vz1.HasValue ) line += $", vertical speed change {F( (vz1.Value - vz0.Value) / 0.5f )}/s";
+					Console.WriteLine( line );
+					if ( first != null )
+					{
+						float life = (float)Get( first, "Life" ), radius = (float)Get( first, "Radius" );
+						var parts = new List<string>();
+						foreach ( var f in (ex.Fractions ?? new float[0]).Concat( new[] { 0f, 0.25f, 0.5f, 0.95f } ) )
+						{
+							var p = Activator.CreateInstance( particleType );
+							particleType.GetField( "Life" ).SetValue( p, life );
+							particleType.GetField( "Radius" ).SetValue( p, radius );
+							particleType.GetField( "Age" ).SetValue( p, f * life );
+							float size = (float)sizeOf.Invoke( sim, new object[] { p } );
+							parts.Add( $"{F( f )}: colour {V4( colourAt.Invoke( sim, new object[] { f } ) )} half-size {F( size )} ({F( radius > 0 ? size / radius : 0 )} x radius)" );
+						}
+						Console.WriteLine( $"    first particle life {F( life )}s radius {F( radius )}in; " + string.Join( "; ", parts ) );
+					}
+					var gravity = List( def, "Gravity" );
+					foreach ( var g in gravity ) Console.WriteLine( $"    gravity {F( (float)Get( g, "Strength" ) )} axis {V3( Get( g, "Axis" ) )} type {Get( g, "ForceType" )} world-aligned {Get( g, "WorldAligned" )} on node {Get( Get( g, "Object" ), "Node" )}" );
+				}
+			}
+			catch ( Exception e )
+			{
+				Console.WriteLine( $"  sim {ex.File} failed: {(e.InnerException ?? e)}" );
+			}
+		}
+	}
+
+	static bool InEffectFolder( string file )
+	{
+		var f = file.ToLowerInvariant();
+		if ( !f.StartsWith( "meshes\\" ) || !f.EndsWith( ".nif" ) ) return false;
+		f = f.Substring( 7 );
+		if ( f.StartsWith( "dlc" ) && f.IndexOf( '\\' ) is int slash && slash > 0 ) f = f.Substring( slash + 1 );
+		return f.StartsWith( "effects\\" ) || f.StartsWith( "projectiles\\" ) || f.StartsWith( "mps\\" );
+	}
+
+	// Every effect model (the effect folders, plus every model a PROJ, IPCT or EXPL names) read as the mount plays it:
+	// nodes, shapes, billboards, add-on nodes, and each animated channel, with worked examples sampled over time
+	static SortedSet<string> CheckEffects( Assembly asm, Dictionary<string, object> files, MethodInfo read, Type nifType, string game, string[] masters )
+	{
+		var effectType = asm.GetType( "Fallout.Formats.NifEffect", true );
+		var readEffect = effectType.GetMethod( "Read", BF );
+		var esmType = asm.GetType( "Fallout.Formats.EsmFile", true );
+		var recordType = asm.GetType( "Fallout.Formats.EsmRecord", true );
+		object Get( object o, string name ) => o == null ? null : o.GetType().GetField( name, BF ) is FieldInfo f ? f.GetValue( o ) : o.GetType().GetProperty( name, BF )?.GetValue( o );
+
+		var set = new SortedSet<string>( StringComparer.OrdinalIgnoreCase );
+		foreach ( var file in files.Keys ) if ( InEffectFolder( file ) ) set.Add( file );
+		int inFolders = set.Count, fromRecords = 0, missingRecordModels = 0;
+		var types = new HashSet<string> { "PROJ", "IPCT", "EXPL" };
+		foreach ( var master in masters )
+		{
+			var path = Path.Combine( game, "Data", master );
+			if ( !File.Exists( path ) ) continue;
+			var esm = Activator.CreateInstance( esmType, BF, null, new object[] { File.OpenRead( path ), master, masters }, null );
+			foreach ( var record in (IList)esmType.GetMethod( "ReadTopGroups" ).Invoke( esm, new object[] { types } ) )
+			{
+				foreach ( var field in new[] { "MODL", "NAM1" } )
+				{
+					if ( field == "NAM1" && (string)Get( record, "Type" ) != "PROJ" ) continue;
+					var model = (string)recordType.GetMethod( "String" ).Invoke( record, new object[] { field } );
+					if ( string.IsNullOrWhiteSpace( model ) ) continue;
+					var key = "meshes\\" + model.Replace( '/', '\\' ).TrimStart( '\\' );
+					if ( !files.ContainsKey( key ) ) { missingRecordModels++; continue; }
+					if ( set.Add( key ) ) fromRecords++;
+				}
+			}
+		}
+
+		int failed = 0, nodes = 0, shapes = 0, addOns = 0, beamEnds = 0, tracks = 0, scaleTracks = 0, visibility = 0, alpha = 0, emissive = 0, multiplier = 0;
+		int managedUv = 0, resolved = 0, unresolved = 0, clamped = 0, looping = 0, still = 0, withSequence = 0, vertexColoured = 0;
+		int scripted = 0, skinned = 0, curvedGaps = 0, overshoots = 0;
+		var scriptedExamples = new List<string>();
+		// Quadratic keys: how far each gap's curve strays outside its two keys' values (with the right tangents the
+		// game's linear-looking keys stay straight)
+		void Curve( object keys )
+		{
+			if ( keys == null || (int)Get( keys, "Type" ) != 2 ) return;
+			var times = (float[])Get( keys, "Times" );
+			var values = (float[])Get( keys, "Values" );
+			var evaluate = keys.GetType().GetMethod( "Evaluate" );
+			for ( int k = 1; k < times.Length; k++ )
+			{
+				if ( !(times[k] > times[k - 1]) ) continue;
+				curvedGaps++;
+				float lo = Math.Min( values[k - 1], values[k] ), hi = Math.Max( values[k - 1], values[k] ), slack = (hi - lo) * 0.25f + 1e-3f;
+				for ( int j = 1; j < 8; j++ )
+				{
+					float v = (float)evaluate.Invoke( keys, new object[] { times[k - 1] + (times[k] - times[k - 1]) * j / 8f } );
+					if ( v < lo - slack || v > hi + slack ) { overshoots++; break; }
+				}
+			}
+		}
+		var scaleFiles = new HashSet<string>();
+		var billboards = new SortedDictionary<int, int>();
+		var uvOps = new int[5];
+		var rawOps = new int[5];
+		var rawBillboards = new SortedDictionary<int, int>();
+		int rawAlpha = 0, rawColour = 0, rawSelfIllum = 0;
+		var errors = new Dictionary<string, int>();
+		var missing = new List<string>();
+		// Distinct controller blocks the reader used, by type: (count, managed, found)
+		var byType = new SortedDictionary<string, int[]>( StringComparer.Ordinal );
+		var ttcOps = new int[5];
+		int ttcManaged = 0, ttcMissing = 0;
+		var missingChannels = new List<string>();
+		// Property controllers the reader never reached, by what owns the property they animate
+		var notReached = new SortedDictionary<string, int>( StringComparer.Ordinal );
+		var readObjectFx = nifType.GetMethod( "ReadObject" );
+		foreach ( var file in set )
+		{
+			try
+			{
+				var bytes = (byte[])read.Invoke( files[file], new object[] { file } );
+				var nif = Activator.CreateInstance( nifType, BF, null, new object[] { bytes }, null );
+
+				// Raw block counts straight from the bytes, to compare with what the reader found
+				foreach ( var block in ((Array)nifType.GetProperty( "Blocks" ).GetValue( nif )).Cast<object>() )
+				{
+					var type = (string)Get( block, "Item1" );
+					int offset = (int)Get( block, "Item2" ), size = (int)Get( block, "Item3" );
+					if ( type == "NiTextureTransformController" && size >= 39 ) { uint op = BitConverter.ToUInt32( bytes, offset + 35 ); if ( op < 5 ) rawOps[op]++; }
+					else if ( type == "NiAlphaController" ) rawAlpha++;
+					else if ( type == "NiMaterialColorController" ) { rawColour++; if ( size >= 32 && BitConverter.ToUInt16( bytes, offset + 30 ) == 3 ) rawSelfIllum++; }
+					else if ( type == "NiBillboardNode" ) { int mode = BitConverter.ToUInt16( bytes, offset + size - 2 ); rawBillboards[mode] = rawBillboards.GetValueOrDefault( mode ) + 1; }
+				}
+
+				var effect = readEffect.Invoke( null, new object[] { nif } );
+				foreach ( var node in (IList)Get( effect, "Nodes" ) )
+				{
+					if ( !(bool)Get( node, "Shape" ) ) nodes++;
+					int mode = (int)Get( node, "Billboard" );
+					if ( mode >= 0 ) billboards[mode] = billboards.GetValueOrDefault( mode ) + 1;
+					if ( (int)Get( node, "AddOn" ) >= 0 ) addOns++;
+					var track = Get( node, "Track" );
+					if ( track != null ) { tracks++; if ( Get( track, "Scales" ) != null ) { scaleTracks++; scaleFiles.Add( file ); Curve( Get( track, "Scales" ) ); } }
+					if ( Get( node, "Visible" ) != null ) visibility++;
+				}
+				foreach ( var shape in (IList)Get( effect, "Shapes" ) )
+				{
+					shapes++;
+					foreach ( var channel in (IList)Get( shape, "Uv" ) )
+					{
+						uvOps[(int)Get( channel, "Operation" )]++;
+						if ( Get( channel, "Time" ) == null ) managedUv++;
+					}
+					if ( Get( shape, "Alpha" ) != null ) alpha++;
+					Curve( Get( shape, "Alpha" ) );
+					if ( Get( shape, "Emissive" ) != null ) emissive++;
+					if ( Get( shape, "EmissiveMultiplier" ) != null ) multiplier++;
+					var surface = Get( shape, "Surface" );
+					if ( (bool)Get( surface, "Unlit" ) && (bool)Get( surface, "VertexColors" ) ) vertexColoured++;
+				}
+				foreach ( var c in (IList)Get( effect, "Controllers" ) )
+				{
+					var type = (string)Get( c, "Item2" );
+					bool managed = (bool)Get( c, "Item3" ), found = (bool)Get( c, "Item4" );
+					int op = (int)Get( c, "Item5" );
+					if ( !byType.TryGetValue( type, out var counts ) ) byType[type] = counts = new int[3];
+					counts[0]++;
+					if ( managed ) counts[1]++;
+					if ( found ) counts[2]++;
+					else if ( missingChannels.Count < 12 && type != "NiTransformController" ) missingChannels.Add( Path.GetFileName( file ) + ": " + type + (op >= 0 ? " op " + op : "") );
+					if ( type == "NiTextureTransformController" && op >= 0 && op < 5 )
+					{
+						ttcOps[op]++;
+						if ( managed ) ttcManaged++;
+						if ( !found ) ttcMissing++;
+					}
+				}
+				// Which property controllers weren't read, and on what (particle systems wait for the particle work)
+				var used = new HashSet<int>( ((IList)Get( effect, "Controllers" )).Cast<object>().Select( c => (int)Get( c, "Item1" ) ) );
+				var blockList = ((Array)nifType.GetProperty( "Blocks" ).GetValue( nif )).Cast<object>().ToList();
+				Dictionary<int, string> owners = null;
+				for ( int b = 0; b < blockList.Count; b++ )
+				{
+					var type = (string)Get( blockList[b], "Item1" );
+					if ( type is not ("NiTextureTransformController" or "NiAlphaController" or "NiMaterialColorController" or "BSMaterialEmittanceMultController") || used.Contains( b ) ) continue;
+					if ( owners == null )
+					{
+						owners = new Dictionary<int, string>();
+						for ( int o = 0; o < blockList.Count; o++ )
+						{
+							var ot = (string)Get( blockList[o], "Item1" );
+							if ( !(bool)nifType.GetMethod( "IsShape" ).Invoke( null, new object[] { ot } ) && ot is not ("NiParticleSystem" or "BSStripParticleSystem") ) continue;
+							var obj = readObjectFx.Invoke( nif, new object[] { o, 0, 0 } );
+							bool hidden = ((uint)Get( obj, "Flags" ) & 1) != 0;
+							foreach ( int prop in (int[])Get( obj, "Properties" ) ) owners[prop] = ot.Contains( "Particle" ) ? ot : hidden ? "hidden " + ot : ot;
+						}
+					}
+					int offset = (int)Get( blockList[b], "Item2" );
+					int target = BitConverter.ToInt32( (byte[])read.Invoke( files[file], new object[] { file } ), offset + 22 );
+					var key = type + " on " + (owners.TryGetValue( target, out var owner ) ? owner : "unreached shape");
+					notReached[key] = notReached.GetValueOrDefault( key ) + 1;
+				}
+				if ( Get( effect, "BeamEnd" ) != null ) beamEnds++;
+				if ( Get( effect, "Sequence" ) != null ) withSequence++;
+				if ( (bool)Get( effect, "Scripted" ) ) { scripted++; if ( scriptedExamples.Count < 6 ) scriptedExamples.Add( Path.GetFileName( file ) ); }
+				if ( (bool)Get( effect, "Skinned" ) ) skinned++;
+				resolved += (int)Get( effect, "ManagedResolved" );
+				unresolved += (int)Get( effect, "ManagedUnresolved" );
+				foreach ( string name in (IList)Get( effect, "Unresolved" ) ) if ( missing.Count < 12 ) missing.Add( Path.GetFileName( file ) + ": " + name );
+				float length = (float)Get( effect, "Length" );
+				if ( (bool)Get( effect, "Loops" ) ) looping++;
+				else if ( length > 0 ) clamped++;
+				else still++;
+			}
+			catch ( Exception e )
+			{
+				failed++;
+				var m = (e.InnerException ?? e).Message;
+				errors[m] = errors.GetValueOrDefault( m ) + 1;
+			}
+		}
+
+		// Flipbook controllers (none expected in Fallout 3), and unlit shapes elsewhere whose vertex colours now show
+		int flip = 0, uvController = 0, riskShapes = 0, riskFiles = 0, tintedShapes = 0;
+		var readSurfaceFx = nifType.GetMethod( "ReadSurface" );
+		var tints = new Dictionary<string, int>();
+		var readObject = nifType.GetMethod( "ReadObject" );
+		var readGeometry = nifType.GetMethod( "ReadGeometry" );
+		var isShape = nifType.GetMethod( "IsShape" );
+		var riskExamples = new List<string>();
+		foreach ( var file in files.Keys )
+		{
+			if ( !file.EndsWith( ".nif", StringComparison.OrdinalIgnoreCase ) ) continue;
+			try
+			{
+				var nif = Activator.CreateInstance( nifType, BF, null, new object[] { read.Invoke( files[file], new object[] { file } ) }, null );
+				var blockTypes = ((Array)nifType.GetProperty( "Blocks" ).GetValue( nif )).Cast<object>().Select( b => (string)Get( b, "Item1" ) ).ToList();
+				flip += blockTypes.Count( t => t == "NiFlipController" );
+				uvController += blockTypes.Count( t => t == "NiUVController" );
+				if ( set.Contains( file ) || !blockTypes.Contains( "BSShaderNoLightingProperty" ) ) continue;
+				int before = riskShapes;
+				for ( int b = 0; b < blockTypes.Count; b++ )
+				{
+					if ( !(bool)isShape.Invoke( null, new object[] { blockTypes[b] } ) ) continue;
+					var a = new object[] { b, 0, 0 };
+					var o = readObject.Invoke( nif, a );
+					if ( !((int[])Get( o, "Properties" )).Any( p => p >= 0 && p < blockTypes.Count && blockTypes[p] == "BSShaderNoLightingProperty" ) ) continue;
+					var tint = Get( readSurfaceFx.Invoke( nif, new object[] { (int[])Get( o, "Properties" ) } ), "EmissiveTint" );
+					if ( (float)Get( tint, "x" ) != 1f || (float)Get( tint, "y" ) != 1f || (float)Get( tint, "z" ) != 1f )
+					{
+						tintedShapes++;
+						var tk = $"({(float)Get( tint, "x" ):0.##}, {(float)Get( tint, "y" ):0.##}, {(float)Get( tint, "z" ):0.##})";
+						tints[tk] = tints.GetValueOrDefault( tk ) + 1;
+					}
+					var g = readGeometry.Invoke( nif, new object[] { (int)a[1] } );
+					if ( g == null ) continue;
+					foreach ( var c in (Array)Get( g, "Colors" ) )
+					{
+						float r = (float)Get( c, "r" ), gr = (float)Get( c, "g" ), bl = (float)Get( c, "b" );
+						if ( r < 0.99f || gr < 0.99f || bl < 0.99f ) { riskShapes++; break; }
+					}
+				}
+				if ( riskShapes > before ) { riskFiles++; if ( riskExamples.Count < 6 ) riskExamples.Add( file ); }
+			}
+			catch ( Exception )
+			{
+				// Counted by the main model pass
+			}
+		}
+
+		string Modes( SortedDictionary<int, int> d ) => "{" + string.Join( ", ", d.Select( x => $"{x.Key}:{x.Value}" ) ) + "}";
+		Console.WriteLine( $"effects {set.Count} ({inFolders} in the effect folders, {fromRecords} more from PROJ/IPCT/EXPL records, record models missing {missingRecordModels}): failed {failed}; " +
+			$"nodes {nodes}, shapes {shapes}; billboards by mode {Modes( billboards )} (raw blocks {Modes( rawBillboards )}); add-on nodes {addOns}; BeamEnd {beamEnds}" );
+		Console.WriteLine( $"  channels: transform tracks {tracks} (with scale keys {scaleTracks}, in {scaleFiles.Count} files), visibility {visibility}, " +
+			$"uv by op {{0:{uvOps[0]}, 1:{uvOps[1]}, 2:{uvOps[2]}, 3:{uvOps[3]}, 4:{uvOps[4]}}} = {uvOps.Sum()} of them managed {managedUv} " +
+			$"(raw TTC blocks {{0:{rawOps[0]}, 1:{rawOps[1]}, 2:{rawOps[2]}, 3:{rawOps[3]}, 4:{rawOps[4]}}} = {rawOps.Sum()}), " +
+			$"alpha {alpha} (raw {rawAlpha}), emissive colour {emissive} (raw {rawColour}, SELF_ILLUM {rawSelfIllum}), emissive multiplier {multiplier}; " +
+			$"managed resolved {resolved}, unresolved {unresolved}" );
+		Console.WriteLine( $"  texture scroll controllers {ttcOps.Sum()} by op {{0:{ttcOps[0]}, 1:{ttcOps[1]}, 2:{ttcOps[2]}, 3:{ttcOps[3]}, 4:{ttcOps[4]}}}, managed {ttcManaged}, without keys {ttcMissing}" );
+		Console.WriteLine( "  controllers read (distinct blocks: count / managed / keys found): " + string.Join( ", ", byType.Select( x => $"{x.Key} {x.Value[0]}/{x.Value[1]}/{x.Value[2]}" ) ) );
+		Console.WriteLine( "  property controllers not read: " + (notReached.Count == 0 ? "none" : string.Join( ", ", notReached.Select( x => $"{x.Value} {x.Key}" ) )) );
+		foreach ( var m in missingChannels ) Console.WriteLine( "    no keys " + m );
+		foreach ( var m in missing ) Console.WriteLine( "    unresolved " + m );
+		Console.WriteLine( $"  length: clamped (play once) {clamped}, looping {looping}, no timeline {still}; with a sequence {withSequence}; unlit shapes with vertex colours on {vertexColoured}" );
+		Console.WriteLine( $"  scripted sequences only (held when placed) {scripted}{(scriptedExamples.Count > 0 ? " e.g. " + string.Join( ", ", scriptedExamples ) : "")}; skinned (shown still) {skinned}" );
+		Console.WriteLine( $"  quadratic scale/opacity gaps {curvedGaps}, straying past their keys {overshoots}" );
+		Console.WriteLine( $"  NiFlipController blocks {flip}, NiUVController blocks {uvController} (all archives)" );
+		Console.WriteLine( $"  NoLighting shapes outside the effect set now tinted by their emissive colour: {tintedShapes}; most common " +
+			string.Join( ", ", tints.OrderByDescending( x => x.Value ).Take( 8 ).Select( x => $"{x.Key} {x.Value}" ) ) );
+		Console.WriteLine( $"  NoLighting shapes outside the effect set whose vertex colours are not all white: {riskShapes} in {riskFiles} files" +
+			(riskExamples.Count > 0 ? " e.g. " + string.Join( ", ", riskExamples ) : "") );
+		foreach ( var (m, c) in errors.OrderByDescending( x => x.Value ).Take( 6 ) ) Console.WriteLine( $"  ! {c} x {m}" );
+
+		// Worked examples: what the reader makes of them, and their values over the first moments
+		var examples = new[]
+		{
+			"effects\\muzzleflashes\\handgunmuzzleflash01.nif", "\\laserriflemuzzleflash.nif", "projectiles\\testlaserbeamsteady.nif",
+			"effects\\impactballisticmetal01.nif", "effects\\impactballisticdirt01.nif", "effects\\impactenergybase01.nif",
+			"projectiles\\plasmaprojectile01.nif", "effects\\explosiongrenadefrag.nif", "\\mesmetronmuzzleflash01.nif",
+		};
+		var describe = effectType.GetMethod( "Describe", BF );
+		var sample = effectType.GetMethod( "Sample", BF );
+		foreach ( var end in examples )
+		{
+			var file = set.FirstOrDefault( f => f.EndsWith( end, StringComparison.OrdinalIgnoreCase ) ) ?? files.Keys.FirstOrDefault( f => f.EndsWith( end, StringComparison.OrdinalIgnoreCase ) );
+			if ( file == null ) { Console.WriteLine( $"  example {end}: not found" ); continue; }
+			try
+			{
+				var nif = Activator.CreateInstance( nifType, BF, null, new object[] { read.Invoke( files[file], new object[] { file } ) }, null );
+				var effect = readEffect.Invoke( null, new object[] { nif } );
+				Console.Write( $"  example {file}: " + (string)describe.Invoke( effect, null ) );
+				foreach ( var t in new[] { 0f, 0.05f, 0.1f, 0.1665f, 0.167f, 0.3f } )
+					Console.Write( (string)sample.Invoke( effect, new object[] { t, t } ) );
+			}
+			catch ( Exception e )
+			{
+				Console.WriteLine( $"  example {file} failed: {(e.InnerException ?? e).Message}" );
+			}
+		}
+		return set;
+	}
+
 	static int Main( string[] args )
 	{
 		string managed = args[0], dll = args[1], game = args[2];
@@ -648,6 +1183,15 @@ static class Program
 		}
 
 		var read = bsaType.GetMethod( "Read" );
+
+		// ONLY_EFFECTS=1: just the effect models, then stop
+		if ( Environment.GetEnvironmentVariable( "ONLY_EFFECTS" ) is { Length: > 0 } )
+		{
+			var effectMasters = (string[])asm.GetType( "Fallout.GameMount", true ).GetField( "Masters", BF ).GetValue( null );
+			var effectSet = CheckEffects( asm, files, read, nifType, game, effectMasters );
+			CheckParticles( asm, files, read, nifType, game, effectMasters, effectSet );
+			return 0;
+		}
 
 		if ( Environment.GetEnvironmentVariable( "LIST_FILES" ) is { Length: > 0 } listing )
 		{
@@ -803,6 +1347,8 @@ static class Program
 		var masterNames = (string[])asm.GetType( "Fallout.GameMount", true ).GetField( "Masters", BF ).GetValue( null );
 		var worlds = CheckWorlds( asm, files, game, masterNames );
 		CheckExteriors( asm, files, read, nifType, game, masterNames, worlds );
+		var effects = CheckEffects( asm, files, read, nifType, game, masterNames );
+		CheckParticles( asm, files, read, nifType, game, masterNames, effects );
 		Console.WriteLine( $"models {models}: failed {failed}, nothing to draw {empty}; shapes {shapes}, triangles {triangles}" );
 		Console.WriteLine( $"models whose root node is turned (the game ignores it): {turnedRoots}" );
 		Console.WriteLine( $"animated models: controller manager {withManager} (with a looping sequence {loopingManager}, containers waiting {stillContainers}); node controllers {nodeAnimated}, looping clip built {looped}" );

@@ -35,7 +35,18 @@ public sealed class WeaponEffects
 	/// </summary>
 	public string[] ImpactModels { get; set; } = [];
 	public uint[] ImpactSounds { get; set; } = [];
+
+	/// <summary>How long an impact shows when its slot gives no time of its own.</summary>
 	public float ImpactTime { get; set; } = 0.5f;
+
+	/// <summary>How long each slot's impact shows, in seconds (a bullet on metal a quarter second, on flesh 0.08); 0 for the default.</summary>
+	public float[] ImpactTimes { get; set; } = [];
+
+	/// <summary>Which way each slot's impact faces: 0 out of the surface, 1 back along the shot, 2 along the shot bounced off the surface.</summary>
+	public int[] ImpactOrientations { get; set; } = [];
+
+	/// <summary>Whether the projectile shows a muzzle flash at all (its flag, and a flash time above zero).</summary>
+	public bool HasMuzzleFlash { get; set; }
 }
 
 /// <summary>
@@ -307,7 +318,7 @@ public sealed class CreatureAttack : BaseCombatWeapon
 				GameMount.Current?.Play( effects.FireSound, muzzle );
 				sinceFireSound = 0;
 			}
-			FalloutFx.Model( effects.MuzzleModel, muzzle, direction, effects.MuzzleTime );
+			FalloutFx.Muzzle( effects, muzzle, direction );
 			FalloutFx.Flash( muzzle, effects.MuzzleLight, 160f, effects.MuzzleTime );
 		}
 
@@ -367,6 +378,9 @@ public sealed class CreatureShot : Component
 	bool beam;
 	Color color;
 
+	/// <summary>The projectile's own effect model, playing as it flies; let go when the shot ends so its trail plays out.</summary>
+	FalloutEffect played;
+
 	/// <summary>A beam from <paramref name="from"/> to <paramref name="to"/> that fades in a moment.</summary>
 	public static void Tracer( Scene scene, Vector3 from, Vector3 to, Color color )
 	{
@@ -396,12 +410,20 @@ public sealed class CreatureShot : Component
 		shot.expires = MathF.Max( gun.MaxRange * 2f / MathF.Max( velocity.Length, 1f ), 1f );
 		shot.effects = gun.Effects;
 
-		// The game's projectile model (a plasma bolt, a missile), flying nose first. Bullets only show as tracers,
-		// as often as the projectile's tracer chance; other shots always show. No model: a plain glowing streak.
+		// The game's projectile model (a plasma bolt, a missile), flying nose first and playing its own animation.
+		// Bullets only show as tracers, as often as the projectile's tracer chance; other shots always show. No model:
+		// a plain glowing streak.
 		var effects = gun.Effects;
 		bool bullet = effects is { TracerChance: > 0f };
 		bool shown = !bullet || Game.Random.Float() < effects.TracerChance;
-		if ( shown && effects?.ProjectileModel is { } path && global::Sandbox.Model.Load( path ) is { IsError: false } model )
+		var nose = Rotation.LookAt( velocity ) * Rotation.FromYaw( -90 );
+		if ( shown && FalloutEffect.Spawn( effects?.ProjectileModel, new Transform( from, nose ), float.PositiveInfinity, 0f ) is { } played )
+		{
+			// Flies with the shot; let go when the shot ends (Release), so smoke trails and sparks play out
+			played.GameObject.SetParent( go, true );
+			shot.played = played;
+		}
+		else if ( shown && effects?.ProjectileModel is { } path && global::Sandbox.Model.Load( path ) is { IsError: false } model )
 		{
 			var body = new GameObject( go, true, "Model" ) { NetworkMode = NetworkMode.Never };
 			body.WorldRotation = Rotation.LookAt( velocity ) * Rotation.FromYaw( -90 );
@@ -444,6 +466,7 @@ public sealed class CreatureShot : Component
 	{
 		if ( expires )
 		{
+			Release();
 			GameObject.Destroy();
 			return;
 		}
@@ -473,6 +496,8 @@ public sealed class CreatureShot : Component
 			FalloutFx.Impact( effects, tr, color );
 			if ( splashRadius > 0f ) Burst( tr.HitPosition + tr.Normal * 2f, tr.GameObject );
 			if ( effects?.ExplosionModel is not null || effects?.ExplosionSound is > 0 ) FalloutFx.Explosion( effects, tr.HitPosition + tr.Normal * 4f, tr.Normal, splashRadius );
+			WorldPosition = tr.HitPosition;
+			Release();
 			GameObject.Destroy();
 			return;
 		}
@@ -482,6 +507,18 @@ public sealed class CreatureShot : Component
 		var nose = GameObject.Children.FirstOrDefault();
 		if ( nose.IsValid() && !velocity.IsNearZeroLength ) nose.WorldRotation = Rotation.LookAt( velocity ) * Rotation.FromYaw( -90 );
 		if ( line.IsValid() ) line.VectorPoints = [to - velocity.Normal * 24f, to];
+	}
+
+	/// <summary>
+	/// Stops the projectile's effect and lets it go before the shot is removed: a missile's smoke trail and a plasma
+	/// bolt's sparks stay in the air and fade as the game's do, instead of vanishing with the shot.
+	/// </summary>
+	void Release()
+	{
+		if ( !played.IsValid() ) return;
+		played.Stop();
+		if ( played.GameObject.Parent == GameObject ) played.GameObject.SetParent( null, true );
+		played = null;
 	}
 
 	/// <summary>An explosion: everything within reach is hurt, less the further it is from the middle.</summary>

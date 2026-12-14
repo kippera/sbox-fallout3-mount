@@ -45,6 +45,9 @@ build_mount() {
 	done)
 	[ -f "$out/Assets/shaders/fallout.shader_c" ] || { echo "Shader build failed" >&2; exit 1; }
 	[ -f "$out/Assets/shaders/fallout_land.shader_c" ] || { echo "Land shader build failed" >&2; exit 1; }
+	# Effects drive their texture scroll, opacity and glow through per-object attributes the shader must declare
+	# (grep -c reads everything: grep -q would stop early and fail the pipe under pipefail)
+	[ "$(strings "$project/Assets/shaders/fallout_add.shader_c" | grep -c FalloutUv)" -gt 0 ] || { echo "Shader build failed: no FalloutUv attribute" >&2; exit 1; }
 }
 
 # Compile the template materials (materials/fallout/*.vmat) to .vmat_c. Only a material loaded from a compiled file gets

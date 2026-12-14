@@ -216,7 +216,10 @@ public sealed partial class GameMount
 	{
 		if ( string.IsNullOrWhiteSpace( model ) ) return null;
 		var file = $"meshes\\{model.TrimStart( '\\' )}";
-		return files.ContainsKey( file ) ? $"mount://{Ident}/{MountPath( file )}.vmdl" : null;
+		if ( !files.ContainsKey( file ) ) return null;
+		var path = $"mount://{Ident}/{MountPath( file )}";
+		RememberFile( path, file );
+		return $"{path}.vmdl";
 	}
 }
 

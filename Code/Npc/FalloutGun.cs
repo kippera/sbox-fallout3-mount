@@ -162,7 +162,9 @@ public sealed class FalloutGun : BaseCombatWeapon
 		}
 		if ( effects is not null )
 		{
-			FalloutFx.Model( effects.MuzzleModel, muzzle, direction, effects.MuzzleTime );
+			// The flash rides on the gun's muzzle for as long as it shows
+			var facing = FalloutFx.Facing( direction );
+			FalloutFx.Muzzle( effects, muzzle, direction, () => this.IsValid() ? GetMuzzleTransform().WithRotation( facing ) : new Transform( muzzle, facing ) );
 			FalloutFx.Flash( muzzle, effects.MuzzleLight, 160f, effects.MuzzleTime );
 		}
 

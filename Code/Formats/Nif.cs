@@ -198,6 +198,12 @@ sealed class Nif
 
 	public static bool IsShape( string type ) => type is "NiTriShape" or "NiTriStrips" or "BSSegmentedTriShape";
 
+	/// <summary>
+	/// Particle systems (sparks, smoke, debris): geometry blocks whose particles are made at runtime, so models leave
+	/// them out and effects simulate them (<see cref="ParticleDef"/>).
+	/// </summary>
+	public static bool IsParticles( string type ) => type is "NiParticleSystem" or "BSStripParticleSystem";
+
 	/// <summary>Read a node (children follow its object fields) or a shape (its data and skin follow).</summary>
 	public AvObject ReadObject( int block, out int dataBlock, out int skinBlock )
 	{
@@ -213,12 +219,21 @@ sealed class Nif
 			o.Children = new int[children];
 			for ( int i = 0; i < children; i++ ) o.Children[i] = r.Int();
 		}
-		else if ( IsShape( type ) )
+		else if ( IsShape( type ) || IsParticles( type ) )
 		{
 			dataBlock = r.Int();
 			skinBlock = r.Int();
 		}
 
+		return o;
+	}
+
+	/// <summary>An object's fields, and a reader just past them for the fields its own type adds.</summary>
+	public AvObject ReadObjectFields( int block, out Reader rest )
+	{
+		var r = Open( block );
+		var o = ReadAvObject( ref r );
+		rest = r;
 		return o;
 	}
 
@@ -638,6 +653,12 @@ sealed class Nif
 		/// <summary>Emissive colour already multiplied by its strength.</summary>
 		public Vector3 Emissive { get; set; }
 
+		/// <summary>
+		/// What an unlit card's colour is multiplied by: its emissive colour times its strength (an energy impact's
+		/// white glow made red at three times the brightness), or white when the game left the emissive black.
+		/// </summary>
+		public Vector3 EmissiveTint { get; set; } = Vector3.One;
+
 		/// <summary>How strongly the environment map shows, zero when there is none.</summary>
 		public float Environment { get; set; }
 
@@ -659,8 +680,8 @@ sealed class Nif
 		public Vector4 Falloff { get; set; } = new( 1, 0, 1, 1 );
 	}
 
-	// BSShaderPPLightingProperty flags
-	const uint ShaderSpecular = 1u << 0, ShaderVertexAlpha = 1u << 3, ShaderEnvironment = 1u << 7;
+	// BSShaderPPLightingProperty flags; bit 6 on a no-lighting shader switches its fade by viewing angle on
+	const uint ShaderSpecular = 1u << 0, ShaderVertexAlpha = 1u << 3, ShaderFalloff = 1u << 6, ShaderEnvironment = 1u << 7;
 	const uint Shader2VertexColors = 1u << 5;
 
 	/// <summary>What a shape's properties say about how to draw it.</summary>
@@ -704,12 +725,20 @@ sealed class Nif
 						var r = Open( property );
 						var (noLightFlags, flags2, _) = ReadShaderProperty( ref r );
 						r.UInt(); // texture clamp mode
-						surface.Diffuse ??= NullIfEmpty( r.SizedString() );
+						// Always read past the texture name, even when an earlier property gave the texture: the
+						// falloff angles follow it
+						var texture = NullIfEmpty( r.SizedString() );
+						surface.Diffuse ??= texture;
 						surface.VertexAlpha = (noLightFlags & ShaderVertexAlpha) != 0;
 						surface.Unlit = true;
-						if ( Blocks[property].Offset + Blocks[property].Size - r.Position >= 16 )
+						// The fade by viewing angle only applies when the shader asks for it; cards that don't often
+						// carry all-zero angles, which would hide them completely
+						if ( (noLightFlags & ShaderFalloff) != 0 && Blocks[property].Offset + Blocks[property].Size - r.Position >= 16 )
 							surface.Falloff = new Vector4( r.Float(), r.Float(), r.Float(), r.Float() );
-						surface.VertexColors = (flags2 & Shader2VertexColors) != 0;
+						else
+							surface.Falloff = new Vector4( 1, 0, 1, 1 );
+						// Unlit cards always take their vertex colours: a laser beam's red is only in its vertices
+						surface.VertexColors = true;
 						break;
 					}
 				case "NiTexturingProperty":
@@ -753,7 +782,78 @@ sealed class Nif
 
 		// An unlit card with no texture is coloured entirely by its vertices
 		if ( surface.Unlit && surface.Diffuse is null ) surface.VertexColors = surface.VertexAlpha = true;
+
+		// Unlit cards are tinted by their emissive colour, unless it's black (as on most of them), which means no tint
+		if ( surface.Unlit && MathF.Max( surface.Emissive.x, MathF.Max( surface.Emissive.y, surface.Emissive.z ) ) > 0.01f )
+			surface.EmissiveTint = surface.Emissive;
 		return surface;
+	}
+
+	/// <summary>
+	/// Which of a shape's properties carry what effects animate: the texturing property (its texture's scroll and
+	/// scale), the material property (opacity and glow colour) and the Bethesda shader property. -1 for any it lacks.
+	/// </summary>
+	public (int Texturing, int Material, int Shader) ShapeProperties( int[] properties )
+	{
+		int texturing = -1, material = -1, shader = -1;
+		foreach ( int property in properties ?? [] )
+		{
+			switch ( TypeOf( property ) )
+			{
+				case "NiTexturingProperty": texturing = property; break;
+				case "NiMaterialProperty": material = property; break;
+				case "BSShaderNoLightingProperty" or "BSShaderPPLightingProperty" or "Lighting30ShaderProperty": shader = property; break;
+			}
+		}
+		return (texturing, material, shader);
+	}
+
+	/// <summary>The first controller of a property or other object (the controller field after its name and extra data), or -1.</summary>
+	public int ObjectController( int block )
+	{
+		if ( TypeOf( block ) is null ) return -1;
+		var r = Open( block );
+		r.Int(); // name
+		int extras = (int)r.UInt();
+		if ( extras < 0 || extras > 4096 ) return -1;
+		r.Skip( extras * 4 );
+		return r.Int();
+	}
+
+	/// <summary>Whether an object's controller chain holds a controller of this type.</summary>
+	public bool HasController( int block, string type )
+	{
+		int controller = ObjectController( block );
+		for ( int guard = 0; controller >= 0 && guard < 16; guard++ )
+		{
+			if ( TypeOf( controller ) is not { } found ) return false;
+			if ( found == type ) return true;
+			controller = Open( controller ).Int();
+		}
+		return false;
+	}
+
+	/// <summary>
+	/// The base texture's own placement from a texturing property (the "Max" method: scaled and turned about the centre,
+	/// then moved), or null if it has none. Effects scroll and stretch their textures by animating these.
+	/// </summary>
+	public (Vector2 Translate, Vector2 Scale, float Rotation, Vector2 Center)? ReadTextureTransform( int texturingProperty )
+	{
+		if ( TypeOf( texturingProperty ) != "NiTexturingProperty" ) return null;
+		var r = Open( texturingProperty );
+		r.Int(); r.Skip( (int)r.UInt() * 4 ); r.Int();
+		r.UShort(); // flags
+		r.UInt(); // texture count
+		if ( r.Byte() == 0 ) return null; // no base texture
+		r.Int(); // source texture
+		r.UShort(); // clamp, filter and UV set
+		if ( r.Byte() == 0 ) return null; // no transform
+		var translate = new Vector2( r.Float(), r.Float() );
+		var scale = new Vector2( r.Float(), r.Float() );
+		float rotation = r.Float();
+		r.UInt(); // method
+		var center = new Vector2( r.Float(), r.Float() );
+		return (translate, scale, rotation, center);
 	}
 
 	/// <summary>The fields every Bethesda shader property starts with: flags, second flags, environment map scale.</summary>

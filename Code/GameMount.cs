@@ -71,6 +71,7 @@ public sealed partial class GameMount : BaseGameMount
 		doorIndex = null;
 		lock ( animatedDoors ) animatedDoors.Clear();
 		lock ( propKinds ) propKinds.Clear();
+		lock ( effectCache ) { effectCache.Clear(); mountedToFile.Clear(); }
 		lock ( attachLights ) attachLights.Clear();
 		forms.Clear();
 		ClearSounds();
@@ -248,10 +249,15 @@ public sealed partial class GameMount : BaseGameMount
 
 			effects.Beam = kind == 4;
 			effects.ProjectileModel = EffectModelPath( projectile.String( "MODL" ) );
-			effects.MuzzleModel = EffectModelPath( projectile.String( "NAM1" ) );
 			effects.TracerChance = BitConverter.ToSingle( shot, 24 );
 			effects.ProjectileSound = projectileFile.Global( BitConverter.ToUInt32( shot, 40 ) );
-			effects.MuzzleTime = Math.Clamp( BitConverter.ToSingle( shot, 44 ), 0.02f, 1f );
+
+			// The flash only shows when the projectile says it has one (flag 0x0008) and shows it for some time; the
+			// cryo grenade and gore projectiles name a flash without the flag, missiles give it no time
+			float muzzleTime = BitConverter.ToSingle( shot, 44 );
+			effects.HasMuzzleFlash = (BitConverter.ToUInt16( shot, 0 ) & 0x0008) != 0 && muzzleTime > 0f;
+			effects.MuzzleModel = effects.HasMuzzleFlash ? EffectModelPath( projectile.String( "NAM1" ) ) : null;
+			effects.MuzzleTime = Math.Clamp( float.IsFinite( muzzleTime ) ? muzzleTime : 0f, 0.02f, 1f );
 			effects.FadeTime = Math.Clamp( BitConverter.ToSingle( shot, 48 ), 0.05f, 2f );
 
 			if ( Form( projectileFile, BitConverter.ToUInt32( shot, 36 ) ) is { Record.Type: "EXPL" } explosionForm && explosionForm.Record.Field( "DATA" ) is { Length: >= 20 } burst )
@@ -276,13 +282,19 @@ public sealed partial class GameMount : BaseGameMount
 			int slots = Math.Min( set.Length / 4, 12 );
 			effects.ImpactModels = new string[slots];
 			effects.ImpactSounds = new uint[slots];
+			effects.ImpactTimes = new float[slots];
+			effects.ImpactOrientations = new int[slots];
 			for ( int i = 0; i < slots; i++ )
 			{
 				if ( Form( setForm.File, BitConverter.ToUInt32( set, i * 4 ) ) is not { Record.Type: "IPCT" } impactForm ) continue;
 				var (impactFile, impact) = impactForm;
 				effects.ImpactModels[i] = EffectModelPath( impact.String( "MODL" ) );
 				effects.ImpactSounds[i] = Ref( impactFile, impact, "SNAM" );
-				if ( impact.Field( "DATA" ) is { Length: >= 4 } timing ) effects.ImpactTime = Math.Clamp( BitConverter.ToSingle( timing, 0 ), 0.1f, 3f );
+				// How long the impact shows (a bullet on metal a quarter second, on flesh 0.08 s), and which way it faces:
+				// 0 along the surface, 1 back along the shot, 2 along the shot bounced off the surface
+				if ( impact.Field( "DATA" ) is { Length: >= 4 } timing && BitConverter.ToSingle( timing, 0 ) is var time && float.IsFinite( time ) && time > 0f )
+					effects.ImpactTimes[i] = Math.Clamp( time, 0.03f, 5f );
+				if ( impact.Field( "DATA" ) is { Length: >= 8 } placing ) effects.ImpactOrientations[i] = (int)Math.Min( BitConverter.ToUInt32( placing, 4 ), 2u );
 			}
 		}
 
@@ -455,7 +467,7 @@ public sealed partial class GameMount : BaseGameMount
 
 	/// <summary>Creatures and what they need: weapons, projectiles, explosions, impacts, lights, sounds.</summary>
 	static readonly HashSet<string> CreatureTypes = ["CREA"];
-	static readonly HashSet<string> FormTypes = ["CREA", "WEAP", "PROJ", "LIGH", "EXPL", "SOUN", "IPDS", "IPCT", "ASPC", "STAT", "TXST",
+	static readonly HashSet<string> FormTypes = ["CREA", "WEAP", "PROJ", "LIGH", "EXPL", "SOUN", "IPDS", "IPCT", "ASPC", "STAT", "TXST", "ADDN",
 		// Landscape textures, and the climate, weather and water the worlds name
 		"LTEX", "TXST", "CLMT", "WTHR", "WATR"];
 
@@ -464,6 +476,9 @@ public sealed partial class GameMount : BaseGameMount
 	/// from. Only written while mounting, so worker threads may read it.
 	/// </summary>
 	readonly Dictionary<uint, (EsmFile File, EsmRecord Record)> forms = new();
+
+	/// <summary>Add-on node indices (ADDN DATA) to the shared particle system file each names; later masters win.</summary>
+	readonly Dictionary<int, string> addOns = new();
 
 	/// <summary>Opens the masters once, in load order, and indexes the records everything else refers to.</summary>
 	void OpenMasters()
@@ -480,6 +495,9 @@ public sealed partial class GameMount : BaseGameMount
 				{
 					forms[record.FormId] = (master, record);
 					if ( record.Type == "SOUN" ) AddSoundRecord( master, record );
+					// Add-on nodes name these by their DATA index: the shared particle system (meshes\mps) they emit
+					else if ( record.Type == "ADDN" && record.Field( "DATA" ) is { Length: >= 4 } index && record.String( "MODL" ) is { Length: > 0 } model )
+						addOns[(int)BitConverter.ToUInt32( index, 0 )] = "meshes\\" + model.Replace( '/', '\\' ).TrimStart( '\\' );
 				}
 			}
 			catch ( Exception e )
@@ -837,8 +855,38 @@ public sealed partial class GameMount : BaseGameMount
 		return $"mount://{Ident}/trees/{Slug( tree.EditorId )}.vmdl/seed_{seed}.vmdl";
 	}
 
-	/// <summary>How a placed model behaves: standing still, one body that falls and rolls, or a jointed ragdoll.</summary>
-	internal enum PropKind { Static, Dynamic, Ragdoll, Animated }
+	/// <summary>
+	/// How a placed model behaves: standing still, one body that falls and rolls, a jointed ragdoll, animating itself
+	/// where it stands, or an effect (a glow, a scrolling steam card, a flickering fire) played by its own controllers.
+	/// </summary>
+	internal enum PropKind { Static, Dynamic, Ragdoll, Animated, Effect }
+
+	/// <summary>Effects with more shapes than this are drawn as one model: each shape of an effect is its own renderer.</summary>
+	const int MaxEffectShapes = 64;
+
+	/// <summary>Block types that only effects carry: billboards, texture scrolls, fades, glow colours and particles.</summary>
+	static readonly HashSet<string> EffectBlocks = new( StringComparer.Ordinal )
+	{
+		"NiBillboardNode", "NiTextureTransformController", "NiAlphaController", "NiMaterialColorController",
+		"NiParticleSystem", "BSStripParticleSystem", "BSMasterParticleSystem",
+	};
+
+	/// <summary>
+	/// Whether a model is an effect: it carries effect blocks or add-on nodes, and few enough shapes. Models with skinned
+	/// shapes (a crane's wires, a hologram's head) aren't: their shapes follow bones, which an effect doesn't move.
+	/// </summary>
+	static bool IsEffect( Nif nif )
+	{
+		if ( nif.Blocks.Count( b => Nif.IsShape( b.Type ) ) > MaxEffectShapes ) return false;
+		if ( nif.Blocks.Any( b => b.Type is "NiSkinInstance" or "BSDismemberSkinInstance" ) ) return false;
+		if ( nif.Blocks.Any( b => EffectBlocks.Contains( b.Type ) ) ) return true;
+		for ( int block = 0; block < nif.Blocks.Length; block++ )
+		{
+			if ( nif.TypeOf( block ) != "BSValueNode" ) continue;
+			if ( nif.ReadObject( block, out _, out _ ).Name?.StartsWith( "AddOnNode", StringComparison.OrdinalIgnoreCase ) ?? false ) return true;
+		}
+		return false;
+	}
 
 	readonly Dictionary<string, PropKind> propKinds = new( StringComparer.OrdinalIgnoreCase );
 
@@ -858,7 +906,7 @@ public sealed partial class GameMount : BaseGameMount
 			if ( !propKinds.TryGetValue( file, out kind ) )
 			{
 				int bodies = 0;
-				bool jointed = false, animated = false;
+				bool jointed = false, animated = false, effect = false;
 				try
 				{
 					var nif = new Nif( Read( file ) );
@@ -867,25 +915,116 @@ public sealed partial class GameMount : BaseGameMount
 					// Its own animation that runs by itself: controllers turning its nodes, or a sequence that loops
 					// (cycle 0). Containers, lockers and the like only have Open/Close, which wait to be used.
 					animated = nif.Blocks.Any( b => b.Type is "NiTransformController" or "NiKeyframeController" )
-						|| nif.Blocks.Any( b => b.Type == "NiControllerManager" ) && NifAnimation.ReadAll( nif ).Any( q => q.Cycle == 0 && q.Tracks.Count > 0 );
+						|| nif.Blocks.Any( b => b.Type == "NiControllerManager" ) && NifAnimation.ReadAll( nif ).Any( q => q.Cycle == 0 && q.Tracks.Values.Any( t => t.Moves ) );
+					effect = IsEffect( nif );
 				}
 				catch ( Exception ) { }
 
 				// A ragdoll is bodies held together by joints (a skeleton); several loose bodies (a minigun's parts) fall as one
-				kind = bodies == 0 ? (animated ? PropKind.Animated : PropKind.Static) : bodies > 1 && jointed ? PropKind.Ragdoll : PropKind.Dynamic;
+				kind = bodies == 0 ? (effect ? PropKind.Effect : animated ? PropKind.Animated : PropKind.Static)
+					: bodies > 1 && jointed ? PropKind.Ragdoll : PropKind.Dynamic;
 				propKinds[file] = kind;
 			}
 		}
 
 		var plain = $"mount://{Ident}/{MountPath( file )}.vmdl";
+		RememberFile( plain, file );
 		return kind switch
 		{
 			PropKind.Dynamic => (plain, kind),
 			PropKind.Ragdoll => ($"{plain}/ragdoll.vmdl", kind),
 			PropKind.Animated => ($"{plain}/animated.vmdl", kind),
+			// An effect is drawn by its own controllers (FalloutEffect); the static model is only for its collision
 			_ => (staticPath, kind),
 		};
 	}
+
+	readonly Dictionary<string, (NifEffect Effect, Nif Nif)> effectCache = new( StringComparer.OrdinalIgnoreCase );
+	readonly Dictionary<string, string> mountedToFile = new( StringComparer.OrdinalIgnoreCase );
+
+	/// <summary>Notes which archive file a mounted model path was made from.</summary>
+	void RememberFile( string mountedPath, string file )
+	{
+		if ( ModelKey( mountedPath ) is not { } key ) return;
+		lock ( effectCache ) mountedToFile[key] = file;
+	}
+
+	/// <summary>
+	/// "mount://fallout3/meshes/x.vmdl/static.vmdl" (with or without the "mount://fallout3/") to "meshes/x": a mounted
+	/// model path without its variant, the same for every variant of one file.
+	/// </summary>
+	string ModelKey( string mountedPath )
+	{
+		if ( string.IsNullOrWhiteSpace( mountedPath ) ) return null;
+		var path = mountedPath.Replace( '\\', '/' );
+		var prefix = $"mount://{Ident}/";
+		if ( path.StartsWith( prefix, StringComparison.OrdinalIgnoreCase ) ) path = path[prefix.Length..];
+		int vmdl = path.IndexOf( ".vmdl", StringComparison.OrdinalIgnoreCase );
+		if ( vmdl >= 0 ) path = path[..vmdl];
+		return path.TrimStart( '/' );
+	}
+
+	/// <summary>The archive file a mounted model path was made from, or null.</summary>
+	string FileOf( string mountedPath )
+	{
+		if ( ModelKey( mountedPath ) is not { } key ) return null;
+		lock ( effectCache )
+		{
+			if ( mountedToFile.TryGetValue( key, out var known ) ) return known;
+		}
+		var file = key.Replace( '/', '\\' ) + ".nif";
+		return files.ContainsKey( file ) ? file : null;
+	}
+
+	/// <summary>
+	/// How an effect model plays (<see cref="NifEffect"/>): its nodes, shapes and their controllers, read once per file
+	/// and kept. Null when the model can't be read. Call it on the main thread or a worker once mounting has finished,
+	/// never while mounting.
+	/// </summary>
+	internal NifEffect Effect( string mountedPath ) => EffectEntry( mountedPath ).Effect;
+
+	/// <summary>The read NIF behind a cached effect, so building its shapes doesn't read the file again. Null if not cached.</summary>
+	internal Nif EffectNif( string file )
+	{
+		lock ( effectCache ) return effectCache.TryGetValue( file, out var entry ) ? entry.Nif : null;
+	}
+
+	/// <summary>
+	/// The shared particle system an "AddOnNodeNN" emits (its ADDN record's model in meshes\mps), read once and kept;
+	/// null if no record has that index. Same rules as <see cref="Effect"/>: never while mounting.
+	/// </summary>
+	internal NifEffect AddOn( int index )
+	{
+		if ( !addOns.TryGetValue( index, out var file ) || !files.ContainsKey( file ) ) return null;
+		return EffectFile( file ).Effect;
+	}
+
+	(NifEffect Effect, Nif Nif) EffectEntry( string mountedPath ) => FileOf( mountedPath ) is { } file ? EffectFile( file ) : default;
+
+	(NifEffect Effect, Nif Nif) EffectFile( string file )
+	{
+		lock ( effectCache )
+		{
+			if ( effectCache.TryGetValue( file, out var cached ) ) return cached;
+		}
+
+		(NifEffect, Nif) entry = default;
+		try
+		{
+			var nif = new Nif( Read( file ) );
+			entry = (NifEffect.Read( nif ), nif);
+		}
+		catch ( Exception e )
+		{
+			Log.Warning( $"Fallout 3 mount: couldn't read the effect {file}: {e.Message}" );
+		}
+
+		lock ( effectCache ) effectCache[file] = entry;
+		return entry;
+	}
+
+	/// <summary>The mounted model of one shape of a model, by its block number, drawn in the shape's own space.</summary>
+	internal string ShapePath( string mountedPath, int block ) => $"mount://{Ident}/{ModelKey( mountedPath )}.vmdl/shape_{block}.vmdl";
 
 	internal BaseForm? Base( uint formId ) => bases.TryGetValue( formId, out var form ) ? form : null;
 
@@ -940,12 +1079,16 @@ public sealed partial class GameMount : BaseGameMount
 	static readonly string[] Templates = { null, "materials/fallout/fallout_blend.vmat", "materials/fallout/fallout_add.vmat", "materials/fallout/fallout_multiply.vmat",
 		"materials/fallout/fallout_cutout.vmat" };
 
-	internal Material GetMaterial( Nif.Surface surface )
+	/// <summary>
+	/// The material for a surface; <paramref name="blendMode"/> (0 to 3, see <see cref="BlendMode"/>) overrides how it
+	/// mixes with what's behind (particles stay see-through when alpha tested).
+	/// </summary>
+	internal Material GetMaterial( Nif.Surface surface, int blendMode = -1 )
 	{
-		int blend = BlendMode( surface );
+		int blend = blendMode >= 0 ? blendMode : BlendMode( surface );
 		float cutoff = surface.AlphaTest ? Math.Max( surface.AlphaThreshold, 0.02f ) : blend == 0 && surface.AlphaBlend ? 0.5f : 0f;
 		var key = $"{surface.Diffuse}|{surface.Normal}|{surface.Glow}|{surface.EnvironmentMask}|{cutoff:0.00}|{surface.Specular}|" +
-			$"{surface.SpecularColor}|{surface.Glossiness:0.#}|{surface.Emissive}|{surface.Environment:0.##}|{surface.VertexColors}|{blend}|{surface.Alpha:0.00}|{surface.VertexAlpha}|{surface.Unlit}|{surface.Falloff}";
+			$"{surface.SpecularColor}|{surface.Glossiness:0.#}|{surface.Emissive}|{surface.Environment:0.##}|{surface.VertexColors}|{blend}|{surface.Alpha:0.00}|{surface.VertexAlpha}|{surface.Unlit}|{surface.Falloff}|{surface.EmissiveTint}";
 
 		lock ( materials )
 		{
@@ -982,6 +1125,7 @@ public sealed partial class GameMount : BaseGameMount
 		material.Set( "g_vSpecularColor", surface.SpecularColor );
 		material.Set( "g_flGlossiness", surface.Glossiness );
 		material.Set( "g_vEmissive", surface.Emissive );
+		material.Set( "g_vEmissiveTint", surface.EmissiveTint );
 		material.Set( "g_flEnvironment", surface.Environment );
 		material.Set( "g_flVertexColors", surface.VertexColors ? 1f : 0f );
 		material.Set( "g_flNormalGreen", NormalGreen );
@@ -1044,6 +1188,25 @@ public sealed partial class GameMount : BaseGameMount
 		if ( surface.Unlit && surface.Diffuse is null ) return 3;
 		return 1;
 	}
+
+	/// <summary>
+	/// How particles mix with what's behind: as <see cref="BlendMode"/>, except that alpha-tested blended ones (smoke and
+	/// dust with a cut-off) stay blended, with the test on top. ONE/ZERO with a test (blood splats) is solid cut-out.
+	/// </summary>
+	internal static int ParticleBlendMode( Nif.Surface surface )
+	{
+		int blend = BlendMode( surface );
+		if ( blend != 0 || !surface.AlphaBlend ) return blend;
+		const int One = 0, Zero = 1;
+		return surface.BlendSource == One && surface.BlendDestination == Zero ? 0 : 1;
+	}
+
+	/// <summary>
+	/// How one shape of a playing effect mixes with what's behind: as <see cref="BlendMode"/>, except that a blended and
+	/// alpha-tested shape whose opacity is animated (<paramref name="fades"/>) stays blended with the test on top, as
+	/// particles do: the game scales the texture's alpha before both, so such a card fades and wears away.
+	/// </summary>
+	internal static int EffectShapeBlendMode( Nif.Surface surface, bool fades ) => fades ? ParticleBlendMode( surface ) : BlendMode( surface );
 
 	/// <summary>Which way the normal maps' green channel points relative to the engine's. Flip if bumps look inverted.</summary>
 	const float NormalGreen = 1f;
