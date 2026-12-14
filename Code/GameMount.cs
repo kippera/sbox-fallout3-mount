@@ -757,6 +757,19 @@ public sealed partial class GameMount : BaseGameMount
 	}
 
 	/// <summary>
+	/// The name of where a load door leads, as the game's prompt shows it under the door: the cell's or world's own name
+	/// (Megaton, Vault 101), else its editor id. Null while the doors are still being indexed.
+	/// </summary>
+	internal string DoorDestinationName( uint door )
+	{
+		EnsureDoorIndex();
+		if ( door == 0 || doorIndex is not { IsCompletedSuccessfully: true } done ) return null;
+		if ( !done.Result.Containers.TryGetValue( door, out var container ) ) return null;
+		if ( cells.TryGetValue( container, out var cell ) ) return cell.Name is { Length: > 0 } name ? name : cell.EditorId;
+		return World( container ) is { } world ? (world.Name is { Length: > 0 } worldName ? worldName : world.EditorId) : null;
+	}
+
+	/// <summary>
 	/// Starts indexing which cell or world each load door is in, on a worker thread, the first time anything needs it.
 	/// Never during mounting: the task's completion is posted back to the thread that started it, and the context
 	/// mounting runs in is gone by then, which takes the whole game down.

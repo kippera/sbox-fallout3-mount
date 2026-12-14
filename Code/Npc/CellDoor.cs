@@ -87,7 +87,10 @@ public sealed class CellDoor : Component, Component.IPressable
 		if ( !LoadDoor ) return new IPressable.Tooltip( Label, "door_front", (open ? "Close" : "Open") + lockNote, true, this );
 
 		bool known = GameMount.Current?.DoorScene( DestinationDoor ) is not null;
-		return new IPressable.Tooltip( Label, "door_front", known ? "Go through" : "Leads somewhere not mounted", known, this );
+		// Where it leads, as the game names it under the door (Megaton, Vault 101 Entrance)
+		var where = GameMount.Current?.DoorDestinationName( DestinationDoor );
+		var action = known ? (where is { Length: > 0 } ? $"Go to {where}" : "Go through") : "Leads somewhere not mounted";
+		return new IPressable.Tooltip( Label, "door_front", action + lockNote, known, this );
 	}
 
 	bool IPressable.Press( IPressable.Event e )
