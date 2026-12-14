@@ -144,6 +144,9 @@ float g_flGlossiness < Default( 10.0 ); Range( 0.0, 1000.0 ); >;
 float3 g_vSpecularColor < Default3( 1.0, 1.0, 1.0 ); >;
 float3 g_vEmissive < Default3( 0.0, 0.0, 0.0 ); >;
 float g_flEnvironment < Default( 0.0 ); Range( 0.0, 4.0 ); >;
+// The game's own cube map for environment-mapped glass, added over what's behind it as the game does
+TextureCube g_tEnvCube < Attribute( "EnvCube" ); SrgbRead( true ); >;
+float g_flEnvCube < Default( 0.0 ); Range( 0.0, 1.0 ); >;
 float g_flVertexColors < Default( 0.0 ); Range( 0.0, 1.0 ); >;
 float g_flAlpha < Default( 1.0 ); Range( 0.0, 1.0 ); >;
 float g_flVertexAlpha < Default( 0.0 ); Range( 0.0, 1.0 ); >;
@@ -273,26 +276,36 @@ float4 g_vFxTint < Attribute( "FalloutTint" ); Default4( 1.0, 1.0, 1.0, 0.0 ); >
 	float roughness = lerp( 1.0, glossyRoughness, shine );
 
 	// Environment-mapped parts reflect their surroundings: make them glossier still
-	float reflect = saturate( g_tEnvMask.Sample( g_sSurface, uv ).r * g_flEnvironment );
-	roughness = min( roughness, lerp( 1.0, 0.2, reflect ) );
+	float envAmount = saturate( g_tEnvMask.Sample( g_sSurface, uv ).r * g_flEnvironment );
+	roughness = min( roughness, lerp( 1.0, 0.2, envAmount ) );
 
 	Material m = Material::Init();
 	m.Albedo = albedo;
 	m.Normal = normal;
 	m.TextureCoords = uv;
 	m.Roughness = roughness;
-	m.Metalness = reflect * 0.25;
+	m.Metalness = envAmount * 0.25;
 	m.AmbientOcclusion = 1;
 	m.TintMask = 1;
 #if ( FALLOUT_BLEND == 1 )
 	// Glass: the game draws its reflection over the faint texture, so reflective parts show more, most of all at
 	// glancing angles, where glass reads as glass
-	float glancing = 1.0 - saturate( abs( dot( normal, normalize( -i.vPositionWithOffsetWs ) ) ) );
-	m.Opacity = saturate( texel.a + max( reflect, shine * 0.5 ) * ( 0.2 + 0.6 * glancing * glancing ) );
+	float3 toEye = normalize( -i.vPositionWithOffsetWs );
+	float glancing = 1.0 - saturate( abs( dot( normal, toEye ) ) );
+	// The game's cube-map reflection, added on top: glass shows its reflection over a dark cab as much as over the sky
+	float3 envColour = 0;
+	if ( g_flEnvCube > 0.5 )
+		envColour = g_tEnvCube.SampleLevel( g_sSurface, reflect( -toEye, normal ), 0 ).rgb * envAmount * ( 0.5 + 0.5 * glancing );
+	float envLight = dot( envColour, float3( 0.3, 0.5, 0.2 ) );
+	m.Opacity = saturate( texel.a + max( envAmount, shine * 0.5 ) * ( 0.2 + 0.6 * glancing * glancing ) + envLight );
 #else
 	m.Opacity = 1;
 #endif
 	m.Emission = g_tGlow.Sample( g_sSurface, uv ).rgb * g_vEmissive;
+#if ( FALLOUT_BLEND == 1 )
+	// Blended by its opacity, so the reflection is lifted to come out at full strength
+	m.Emission += envColour / max( m.Opacity, 0.05 );
+#endif
 	m.Transmission = 0;
 
 	return ShadingModelStandard::Shade( i, m );

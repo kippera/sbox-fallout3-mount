@@ -90,6 +90,11 @@ internal sealed class CreaturePrefab( string modelPath, string skeleton, float s
 			var hull = go.AddComponent<BoxCollider>();
 			hull.Center = Vector3.Up * (height * 0.5f);
 			hull.Scale = new Vector3( length, width, height );
+			// Hits on it sound and mark as what the body is made of (its skeleton's collision: flesh, a robot's metal),
+			// not the box's default concrete
+			var made = Model.Load( modelPath ) is { IsError: false } skeletonModel && skeletonModel.Physics?.Surfaces?.Where( s => s is not null ).ToList() is { Count: > 0 } surfaces
+				? surfaces.GroupBy( s => s ).MaxBy( g => g.Count() ).Key : null;
+			hull.Surface = made ?? Surface.FindByName( "flesh" );
 
 			var body = go.AddComponent<Rigidbody>();
 			body.Locking = new() { Pitch = true, Roll = true };

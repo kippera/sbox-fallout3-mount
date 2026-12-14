@@ -1228,7 +1228,7 @@ public sealed partial class GameMount : BaseGameMount
 		int blend = blendMode >= 0 ? blendMode : BlendMode( surface );
 		float cutoff = surface.AlphaTest ? Math.Max( surface.AlphaThreshold, 0.02f ) : blend == 0 && surface.AlphaBlend ? 0.5f : 0f;
 		var key = $"{surface.Diffuse}|{surface.Normal}|{surface.Glow}|{surface.EnvironmentMask}|{cutoff:0.00}|{surface.Specular}|" +
-			$"{surface.SpecularColor}|{surface.Glossiness:0.#}|{surface.Emissive}|{surface.Environment:0.##}|{surface.VertexColors}|{blend}|{surface.Alpha:0.00}|{surface.VertexAlpha}|{surface.Unlit}|{surface.Falloff}|{surface.EmissiveTint}";
+			$"{surface.SpecularColor}|{surface.Glossiness:0.#}|{surface.Emissive}|{surface.Environment:0.##}|{surface.EnvironmentMap}|{surface.VertexColors}|{blend}|{surface.Alpha:0.00}|{surface.VertexAlpha}|{surface.Unlit}|{surface.Falloff}|{surface.EmissiveTint}";
 
 		lock ( materials )
 		{
@@ -1267,6 +1267,12 @@ public sealed partial class GameMount : BaseGameMount
 		material.Set( "g_vEmissive", surface.Emissive );
 		material.Set( "g_vEmissiveTint", surface.EmissiveTint );
 		material.Set( "g_flEnvironment", surface.Environment );
+		// Glass reflects the game's own cube map, added on top (the blended shader)
+		if ( surface.EnvironmentMap is not null && LoadTexture( surface.EnvironmentMap ) is { } cube )
+		{
+			material.Set( "EnvCube", cube );
+			material.Set( "g_flEnvCube", 1f );
+		}
 		material.Set( "g_flVertexColors", surface.VertexColors ? 1f : 0f );
 		material.Set( "g_flNormalGreen", NormalGreen );
 

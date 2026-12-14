@@ -636,6 +636,9 @@ sealed class Nif
 		public string Glow { get; set; }
 		public string EnvironmentMask { get; set; }
 
+		/// <summary>The cube map an environment-mapped surface reflects (texture slot 4).</summary>
+		public string EnvironmentMap { get; set; }
+
 		public bool AlphaTest { get; set; }
 		public bool AlphaBlend { get; set; }
 
@@ -723,6 +726,7 @@ sealed class Nif
 						{
 							surface.Environment = environment > 0 ? environment : 1f;
 							surface.EnvironmentMask ??= Slot( 5 );
+							surface.EnvironmentMap ??= Slot( 4 );
 						}
 						break;
 					}

@@ -108,6 +108,9 @@ public sealed class WorldStreamer : Component
 	readonly Dictionary<string, Task> effects = new( StringComparer.OrdinalIgnoreCase );
 	bool navigation;
 
+	/// <summary>Whether a cell's own land and water are built, and it has water.</summary>
+	public bool HasOwnWater( int x, int y ) => slots.TryGetValue( (x, y), out var slot ) && slot.HasTerrain && slot.Water is not null;
+
 	/// <summary>Whether a cell is fully built: its land, water and every object.</summary>
 	public bool IsLoaded( int x, int y ) => slots.TryGetValue( (x, y), out var slot ) && slot.Live && !slot.Parked;
 

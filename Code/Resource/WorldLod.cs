@@ -34,7 +34,10 @@ public sealed class WorldLod : Component
 	}
 
 	/// <summary>Distant water's blocks, in cells: big enough to be few, small enough not to cover much dry land.</summary>
-	const int WaterBlockCells = 4;
+	const int WaterBlockCells = 1;
+
+	/// <summary>The distant water's tiles, by cell: each switched off while its cell's own water is built (see OnUpdate).</summary>
+	readonly List<(int X, int Y, GameObject Tile)> waterTiles = new();
 
 	/// <summary>
 	/// Water to the horizon, as the game draws it past the loaded cells (bUseWaterLOD): a plane at the world's distant
@@ -45,7 +48,9 @@ public sealed class WorldLod : Component
 	{
 		float height = world.LodWaterHeight != 0f ? world.LodWaterHeight : world.DefaultWater;
 		var blocks = world.Cells.Values
-			.Where( c => c.WaterHeight is { } h && float.IsFinite( h ) && MathF.Abs( h - height ) < 64f )
+			// Cells at the distant water's height, or asking for the world's default height (the largest float: every
+			// one of Point Lookout's), which is the distant water's
+			.Where( c => c.WaterHeight is { } h && (!float.IsFinite( h ) || MathF.Abs( h ) > 1e30f || MathF.Abs( h - height ) < 64f) )
 			.Select( c => (X: (int)MathF.Floor( c.X / (float)WaterBlockCells ), Y: (int)MathF.Floor( c.Y / (float)WaterBlockCells )) )
 			.Distinct().ToList();
 		if ( blocks.Count == 0 ) return;
@@ -58,6 +63,7 @@ public sealed class WorldLod : Component
 		foreach ( var (bx, by) in blocks )
 		{
 			var go = new GameObject( root, false, $"Water {bx},{by}" );
+			waterTiles.Add( (bx, by, go) );
 			go.WorldPosition = GameMount.ToEngine( new Vector3( (bx + 0.5f) * size, (by + 0.5f) * size, height - 6f ) );
 			go.WorldRotation = Rotation.Identity;
 			var water = go.AddComponent<WaterBody>();
@@ -150,9 +156,17 @@ public sealed class WorldLod : Component
 	{
 		if ( !nextCheck ) return;
 		nextCheck = 0.5f;
-		if ( blocks.Count == 0 ) return;
-
 		var streamer = Streamer();
+
+		// Distant water gives way to a cell's own: two bodies of water a few units apart at one spot floated things in
+		// both, and they shook between the two
+		if ( streamer.IsValid() )
+			foreach ( var (x, y, tile) in waterTiles )
+			{
+				bool show = !streamer.HasOwnWater( x, y );
+				if ( tile.IsValid() && tile.Enabled != show ) tile.Enabled = show;
+			}
+
 		foreach ( var (x, y, block) in blocks )
 		{
 			if ( !block.IsValid() ) continue;
