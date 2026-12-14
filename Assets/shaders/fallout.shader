@@ -89,6 +89,17 @@ float2 g_vLodDropRange < Default2( 6000.0, 8000.0 ); >;
 	RenderState( DepthFunc, GREATER_EQUAL );
 	RenderState( DepthWriteEnable, true );
 	RenderState( BlendEnable, false );
+#elif ( FALLOUT_BLEND == 5 )
+	// Refraction (heat haze, an explosion's shock sphere): draws what's behind it, bent; translucent so the engine
+	// draws it after the scene and gives it the scene's copy to bend
+	#define BLEND_MODE_ALREADY_SET
+	#define DEPTH_STATE_ALREADY_SET
+	RenderState( DepthEnable, true );
+	RenderState( DepthFunc, GREATER_EQUAL );
+	RenderState( DepthWriteEnable, false );
+	RenderState( BlendEnable, false );
+	BoolAttribute( DoNotCastShadows, true );
+	BoolAttribute( bWantsFBCopyTexture, true );
 #elif ( FALLOUT_BLEND != 0 )
 	#define BLEND_MODE_ALREADY_SET
 	#define DEPTH_STATE_ALREADY_SET
@@ -138,6 +149,14 @@ float g_flAlpha < Default( 1.0 ); Range( 0.0, 1.0 ); >;
 float g_flVertexAlpha < Default( 0.0 ); Range( 0.0, 1.0 ); >;
 float g_flUnlit < Default( 0.0 ); Range( 0.0, 1.0 ); >;
 float4 g_vFalloff < Default4( 1.0, 0.0, 1.0, 1.0 ); >;
+
+#if ( FALLOUT_BLEND == 5 )
+Texture2D g_tFrameBufferCopyTexture < Attribute( "FrameBufferCopyTexture" ); SrgbRead( false ); >;
+float4 g_vFrameBufferCopyRectangle < Attribute( "FrameBufferCopyRectangle" ); Default4( 0.0, 0.0, 1.0, 1.0 ); >;
+SamplerState g_sRefractClamp < Filter( Bilinear ); AddressU( CLAMP ); AddressV( CLAMP ); >;
+// How far the view bends at most, as a share of the screen
+float g_flRefraction < Default( 0.02 ); Range( 0.0, 0.2 ); >;
+#endif
 float g_flNormalGreen < Default( 1.0 ); Range( -1.0, 1.0 ); >;
 float3 g_vEmissiveTint < Default3( 1.0, 1.0, 1.0 ); >; // unlit cards: emissive colour × multiplier (white when the game's is black)
 
@@ -159,6 +178,22 @@ float4 g_vFxTint < Attribute( "FalloutTint" ); Default4( 1.0, 1.0, 1.0, 0.0 ); >
 
 	// Opacity as the game works it out: texture alpha times the material's alpha times, if asked, vertex alpha
 	texel.a *= g_flAlpha * lerp( 1.0, meshColor.a, g_flVertexAlpha );
+
+#if ( FALLOUT_BLEND == 5 )
+	{
+		// The view behind, pushed along the surface's normal as seen on screen: most at the edges, where a sphere of
+		// hot air bends light the most; as strong as the shape is opaque, so the game's fades fade the shimmer
+		float3 n = normalize( i.vNormalWs );
+		float edge = 1.0 - saturate( abs( dot( n, normalize( -i.vPositionWithOffsetWs ) ) ) );
+		float4 projected = mul( g_matWorldToProjection, float4( n, 0.0 ) );
+		float2 direction = projected.xy;
+		direction = dot( direction, direction ) > 1e-8 ? normalize( direction ) * float2( 1.0, -1.0 ) : float2( 0.0, 0.0 );
+		float strength = saturate( texel.a * g_flFxAlpha * i.vVertexColor.a ) * edge * g_flRefraction;
+		float2 screen = saturate( CalculateViewportUv( i.vPositionSs.xy ) + direction * strength );
+		float3 behind = g_tFrameBufferCopyTexture.SampleLevel( g_sRefractClamp, screen * g_vFrameBufferCopyRectangle.zw, 0 ).rgb;
+		return float4( behind, 1.0 );
+	}
+#endif
 #if ( FALLOUT_BLEND == 1 || FALLOUT_BLEND == 2 || FALLOUT_BLEND == 3 )
 	// See-through surfaces also fade by the effect's opacity and the renderer tint's alpha; solid and cut-out ones never do
 	texel.a *= g_flFxAlpha * i.vVertexColor.a;

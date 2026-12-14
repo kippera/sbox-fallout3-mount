@@ -30,7 +30,7 @@ build_mount() {
 	find "$project/Assets" -name '*_c' -delete
 
 	# One shader per blend mode, made from the main one: a define picks the mode
-	for variant in "1 blend" "2 add" "3 multiply" "4 cutout"; do
+	for variant in "1 blend" "2 add" "3 multiply" "4 cutout" "5 refract"; do
 		set -- $variant
 		sed "0,/#ifndef FALLOUT_BLEND/s//#define FALLOUT_BLEND $1\n#ifndef FALLOUT_BLEND/" "$project/Assets/shaders/fallout.shader" \
 			> "$project/Assets/shaders/fallout_$2.shader"
@@ -80,7 +80,7 @@ build_content() {
 		| grep -v -E "NullStaticReferences|Source2Shutdown|ShutdownSource2Logging|compiled after an assembly cache miss" || true
 
 	local mode file
-	for mode in blend add multiply cutout; do
+	for mode in blend add multiply cutout refract; do
 		file="$project/Assets/materials/fallout/fallout_$mode.vmat_c"
 		[ -f "$file" ] || { echo "Material build failed: $file is missing" >&2; exit 1; }
 		strings "$file" | grep -qx translucent || { echo "Material build failed: $file is not translucent" >&2; exit 1; }

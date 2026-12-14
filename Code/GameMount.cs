@@ -1092,7 +1092,7 @@ public sealed partial class GameMount : BaseGameMount
 	/// One material per distinct look, shared by every model that uses it. Every texture slot is always filled,
 	/// with a neutral stand-in when the game has none, since the engine would otherwise show a placeholder pattern.
 	/// </summary>
-	readonly bool[] loggedBlend = new bool[4];
+	readonly bool[] loggedBlend = new bool[6];
 
 	/// <summary>
 	/// Compiled materials (built by tools/common.sh) for the see-through shaders. The engine's "translucent" flag, which
@@ -1100,7 +1100,7 @@ public sealed partial class GameMount : BaseGameMount
 	/// so see-through materials start as copies of these rather than from Material.Create.
 	/// </summary>
 	static readonly string[] Templates = { null, "materials/fallout/fallout_blend.vmat", "materials/fallout/fallout_add.vmat", "materials/fallout/fallout_multiply.vmat",
-		"materials/fallout/fallout_cutout.vmat" };
+		"materials/fallout/fallout_cutout.vmat", "materials/fallout/fallout_refract.vmat" };
 
 	/// <summary>
 	/// The material for a surface; <paramref name="blendMode"/> (0 to 3, see <see cref="BlendMode"/>) overrides how it
@@ -1118,7 +1118,7 @@ public sealed partial class GameMount : BaseGameMount
 			if ( materials.TryGetValue( key, out var cached ) ) return cached;
 		}
 
-		var shader = blend switch { 1 => "shaders/fallout_blend.shader", 2 => "shaders/fallout_add.shader", 3 => "shaders/fallout_multiply.shader", _ => "shaders/fallout.shader" };
+		var shader = blend switch { 1 => "shaders/fallout_blend.shader", 2 => "shaders/fallout_add.shader", 3 => "shaders/fallout_multiply.shader", 5 => "shaders/fallout_refract.shader", _ => "shaders/fallout.shader" };
 		var name = $"fallout3/material{key.GetHashCode():x8}";
 		string via = "create";
 		var material = blend != 0 ? SeeThroughMaterial( blend, name, shader, out via )
@@ -1199,6 +1199,8 @@ public sealed partial class GameMount : BaseGameMount
 	/// </summary>
 	internal static int BlendMode( Nif.Surface surface )
 	{
+		// Refraction shapes bend the view behind them (heat haze, shock spheres): their own mode, whatever their alpha says
+		if ( surface.Refraction ) return 5;
 		const int One = 0, Zero = 1, SourceColour = 2, DestinationColour = 4;
 		if ( !surface.AlphaBlend ) return 0;
 		int source = surface.BlendSource, destination = surface.BlendDestination;
