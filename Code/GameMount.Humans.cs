@@ -409,9 +409,10 @@ public sealed partial class GameMount
 		var clips = new List<CreatureLoader.Clip>();
 		var idle = Move( "mtidle" );
 		if ( idle is null ) return clips;
-		clips.Add( new( "mtidle", idle ) );
-
 		var aim = prefix is null ? null : Kf( $"{prefix}aim" );
+		// Standing, the weapon stays in both hands: the idle's legs under the weapon's held pose, as the game layers them
+		clips.Add( new( "mtidle", idle, aim ) );
+
 		foreach ( var (name, plain) in new[] { ("mtforward", "mtforward"), ("mtfastforward", "mtfastforward") } )
 		{
 			var own = prefix is "1hp" or "1hm" ? Kf( $"locomotion\\{prefix}{plain[2..]}" ) : null;

@@ -120,6 +120,7 @@ internal sealed class ModelLoader( string file, bool exact = false, int shape = 
 		var nif = shape >= 0 ? Host.EffectNif( file ) ?? new Nif( Host.Read( file ) ) : new Nif( Host.Read( file ) );
 		var parsed = new Parsed();
 		bool lod = file.StartsWith( LodFolder, StringComparison.OrdinalIgnoreCase );
+		bool isWeapon = file.StartsWith( "meshes\\weapons\\", StringComparison.OrdinalIgnoreCase );
 		bool cutOutLod = lod && (file.Contains( "\\blocks\\", StringComparison.OrdinalIgnoreCase ) || file.Contains( "\\trees\\", StringComparison.OrdinalIgnoreCase ));
 
 		// The game only blocks movement where a model has Havok collision. Paper, litter, hanging lights, fungus and
@@ -144,6 +145,8 @@ internal sealed class ModelLoader( string file, bool exact = false, int shape = 
 
 			var o = nif.ReadObject( block, out int dataBlock, out int skinBlock );
 			if ( o.Hidden || (o.Name?.StartsWith( "EditorMarker", StringComparison.OrdinalIgnoreCase ) ?? false) ) return;
+			// A weapon's minigun backpack is worn on the back, not part of the gun in hand
+			if ( isWeapon && string.Equals( o.Name, "Backpack", StringComparison.OrdinalIgnoreCase ) ) return;
 
 			// The game puts a placed object's own place on its model's root, so whatever the file gives the root is lost.
 			// Distant land isn't placed: its blocks keep their place in the world on the root, and that's used.
@@ -187,6 +190,8 @@ internal sealed class ModelLoader( string file, bool exact = false, int shape = 
 				place = bind;
 
 			var surface = nif.ReadSurface( o.Properties );
+			// A weapon's untextured shape is a marker (the minigun's grip), drawn white where the game draws nothing
+			if ( isWeapon && shape < 0 && string.IsNullOrEmpty( surface.Diffuse ) ) continue;
 			// An effect shape whose opacity is animated gets it from its renderer, so its material starts fully opaque,
 			// and if it's also alpha-tested it stays blended so the opacity can show
 			if ( shape >= 0 )

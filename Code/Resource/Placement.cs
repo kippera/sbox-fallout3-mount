@@ -144,8 +144,30 @@ internal static class Placement
 
 		bool moves = kind == GameMount.PropKind.Dynamic && model.Physics is { Parts.Count: > 0 };
 		collider.Static = !moves;
-		if ( moves ) go.AddComponent<Rigidbody>();
+		if ( moves ) go.AddComponent<Rigidbody>().MassOverride = Weight( model );
 		return go;
+	}
+
+	/// <summary>
+	/// A loose prop's weight from its size and what it's made of, about half its box filled: wood a little lighter than
+	/// water, so a plank floats low and lies flat; metal and stone sink. Worked out from the hull alone, a post weighed
+	/// so little it floated stood up on the water.
+	/// </summary>
+	static float Weight( Model model )
+	{
+		var size = model.Bounds.Size;
+		float cubicMetres = MathF.Max( size.x * size.y * size.z, 1f ) * 0.0254f * 0.0254f * 0.0254f * 0.5f;
+		var made = model.Physics?.Surfaces?.FirstOrDefault()?.ResourceName ?? "";
+		float density = made switch
+		{
+			_ when made.Contains( "wood" ) => 650f,
+			_ when made.Contains( "metal" ) => 2500f,
+			_ when made.Contains( "glass" ) || made.Contains( "concrete" ) || made.Contains( "rock" ) => 2200f,
+			_ when made.Contains( "flesh" ) => 1000f,
+			_ when made.Contains( "cloth" ) || made.Contains( "fabric" ) || made.Contains( "paper" ) || made.Contains( "plastic" ) => 800f,
+			_ => 1200f,
+		};
+		return Math.Clamp( cubicMetres * density, 0.2f, 2000f );
 	}
 
 	/// <summary>

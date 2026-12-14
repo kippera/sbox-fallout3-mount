@@ -212,7 +212,8 @@ public sealed partial class GameMount : BaseGameMount
 			.Select( f => new CreatureLoader.Clip( System.IO.Path.ChangeExtension( f[(folder.Length + 1)..], null ).Replace( '\\', '_' ).ToLowerInvariant(), f ) ).ToList();
 		var aim = clips.FirstOrDefault( c => c.Name == $"{prefix}aim" || c.Name.EndsWith( $"_{prefix}aim" ) )?.File;
 		if ( aim is null ) return clips;
-		return clips.Select( c => c.Name is "mtforward" or "mtfastforward" or "locomotion_mtforward" or "locomotion_mtfastforward" ? c with { Overlay = aim } : c ).ToList();
+		return clips.Select( c => c.Name is "mtidle" or "mtforward" or "mtfastforward" or "locomotion_mtidle" or "locomotion_mtforward" or "locomotion_mtfastforward"
+			? c with { Overlay = aim } : c ).ToList();
 	}
 
 	/// <summary>
