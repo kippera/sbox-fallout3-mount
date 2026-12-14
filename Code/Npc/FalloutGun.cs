@@ -170,8 +170,7 @@ public sealed class FalloutGun : BaseCombatWeapon
 
 	/// <summary>
 	/// The game's scope view: the round lens, shaded at its edge and black around it, with its
-	/// crosshair. The scope model's texture holds half the lens mask and half the edge shading side by side; drawn
-	/// once as it is and once mirrored, it makes the whole round lens.
+	/// crosshair, from the scope model's lens mask texture.
 	/// </summary>
 	void DrawScope( Painter painter, Vector2 center )
 	{
@@ -180,17 +179,25 @@ public sealed class FalloutGun : BaseCombatWeapon
 
 		painter.BlendMode = BlendMode.Normal;
 
-		// The lens mask and its edge shading, as the game's texture has them
-		if ( GameMount.Current?.TextureNamed( Player?.ScopeTexture ) is { } texture )
+		// The lens mask: in the scope texture, half the round lens sits right of the edge-shading strip, from half the
+		// texture's height across to its full height (the standard scope's right half, the Gauss scope's second
+		// quarter). Lined up with its flat edge on the centre, drawn there and mirrored, it makes the whole lens.
+		if ( GameMount.Current?.TextureNamed( Player?.ScopeTexture ) is { } texture && texture.Height > 0 )
 		{
-			float wide = size * texture.Width / MathF.Max( texture.Height, 1 );
-			var rect = new Rect( new Vector2( center.x - wide * 0.5f, center.y - radius ), new Vector2( wide, size ) );
-			painter.Texture( texture, rect, Color.White, Sandbox.Rendering.FilterMode.Bilinear );
+			float scale = size / texture.Height;
+			var rect = new Rect( new Vector2( center.x - size * 0.5f, center.y - radius ), new Vector2( texture.Width * scale, size ) );
+			var half = new Rect( new Vector2( center.x, center.y - radius ), new Vector2( radius, size ) );
+			using ( painter.Scope() )
+			{
+				painter.Clip( half, default );
+				painter.Texture( texture, rect, Color.White, Sandbox.Rendering.FilterMode.Bilinear );
+			}
 			using ( painter.Scope() )
 			{
 				painter.Translate( center.x, 0f );
 				painter.Scale( -1f, 1f );
 				painter.Translate( -center.x, 0f );
+				painter.Clip( half, default );
 				painter.Texture( texture, rect, Color.White, Sandbox.Rendering.FilterMode.Bilinear );
 			}
 		}
@@ -396,7 +403,7 @@ public sealed class FalloutViewModel : BaseWeaponModel
 	/// <summary>Plays the sounds the current animation marks as it passes them.</summary>
 	void Keys()
 	{
-		keys ??= MotionKeys.Select( k => k.Split( '|' ) ).Where( p => p.Length == 3 )
+		keys ??= (MotionKeys ?? []).Select( k => k.Split( '|' ) ).Where( p => p.Length == 3 )
 			.GroupBy( p => p[0] )
 			.ToDictionary( g => g.Key, g => g.Select( p => (float.Parse( p[1], System.Globalization.CultureInfo.InvariantCulture ), uint.Parse( p[2] )) ).ToList() );
 

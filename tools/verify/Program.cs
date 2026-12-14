@@ -1368,6 +1368,7 @@ static class Program
 				var qt = q.GetType();
 				float s = (float)qt.GetField( "Start" ).GetValue( q ), e = (float)qt.GetField( "Stop" ).GetValue( q );
 				Console.WriteLine( $"sequence '{qt.GetField( "Name" ).GetValue( q )}' cycle {qt.GetField( "Cycle" ).GetValue( q )} {s:0.00}-{e:0.00}" );
+				Console.WriteLine( "   text keys: " + string.Join( "; ", ((IEnumerable)qt.GetField( "TextKeys" ).GetValue( q )).Cast<object>().Select( k => k.ToString() ) ) );
 				foreach ( DictionaryEntry vis in (IDictionary)qt.GetField( "Visibility" ).GetValue( q ) )
 					Console.WriteLine( $"   visibility {vis.Key}: {string.Join( " ", ((IEnumerable)vis.Value).Cast<object>().Select( k => k.ToString() ) )}" );
 				foreach ( DictionaryEntry kv in (IDictionary)qt.GetField( "Tracks" ).GetValue( q ) )

@@ -243,7 +243,8 @@ public sealed partial class GameMount : BaseGameMount
 
 			// Beams hit at once, and so do hitscan shots (flag 0x0001: bullets), whose speed is only their tracer's;
 			// everything else flies, as in the game
-			bool hitscan = (BitConverter.ToUInt16( shot, 0 ) & 0x0001) != 0;
+			// Only plain projectiles (type 1: bullets) are hitscan; flames carry the flag too but fly as fireballs
+			bool hitscan = (BitConverter.ToUInt16( shot, 0 ) & 0x0001) != 0 && kind == 1;
 			if ( kind != 4 && flies > 0 && !hitscan ) speed = flies * Scale;
 
 			if ( Form( projectileFile, BitConverter.ToUInt32( shot, 20 ) ) is { Record.Type: "LIGH" } flash && flash.Record.Field( "DATA" ) is { Length: >= 11 } light )
@@ -257,6 +258,9 @@ public sealed partial class GameMount : BaseGameMount
 			float range = BitConverter.ToSingle( shot, 12 );
 			effects.ProjectileRange = float.IsFinite( range ) && range > 0 ? range * Scale : 0f;
 			effects.TracerChance = BitConverter.ToSingle( shot, 24 );
+			// A mine goes off when something comes this close (alt trigger proximity), a timed one after so long
+			effects.TriggerRange = BitConverter.ToSingle( shot, 28 ) is var near && float.IsFinite( near ) && near > 0 ? near * Scale : 0f;
+			effects.Fuse = BitConverter.ToSingle( shot, 32 ) is var fuse && float.IsFinite( fuse ) && fuse > 0 ? fuse : 0f;
 			effects.Hitscan = hitscan && kind != 4;
 			effects.TracerSpeed = flies > 0 ? flies * Scale : 0f;
 			effects.ProjectileSound = projectileFile.Global( BitConverter.ToUInt32( shot, 40 ) );
@@ -363,6 +367,9 @@ public sealed partial class GameMount : BaseGameMount
 			ReloadVariant = (char)('a' + Math.Clamp( (int)dnam[15], 0, 10 )),
 			SightFov = dnam.Length >= 32 ? BitConverter.ToSingle( dnam, 28 ) : 55f,
 			HasScope = dnam.Length > 12 && (dnam[12] & 0x4) != 0,
+			// Melee reach (DNAM 8, the game's own multiplier on an arm's length) and how fast attacks play (DNAM 60)
+			Reach = BitConverter.ToSingle( dnam, 8 ) is var reach && float.IsFinite( reach ) && reach > 0 ? reach : 1f,
+			AttackSpeed = dnam.Length >= 64 && BitConverter.ToSingle( dnam, 60 ) is var mult && float.IsFinite( mult ) && mult > 0.05f ? mult : 1f,
 			ScopeTexture = dnam.Length > 12 && (dnam[12] & 0x4) != 0 ? ScopeOverlay( weapon.String( "MOD3" ) ) : null,
 			FireSound2D = Ref( "XNAM" ),
 			DryFireSound = Ref( "TNAM" ),
@@ -413,9 +420,15 @@ public sealed partial class GameMount : BaseGameMount
 		int added = 0;
 		foreach ( var (id, (file, record)) in forms )
 		{
-			if ( record.Type != "WEAP" || record.Field( "DNAM" ) is not { Length: >= 68 } dnam || record.Field( "WNAM" ) is null ) continue;
+			if ( record.Type != "WEAP" || record.Field( "DNAM" ) is not { Length: >= 68 } dnam ) continue;
 			if ( (dnam[12] & (0x80 | 0x20)) != 0 ) continue;
-			var prefix = (int)BitConverter.ToUInt32( dnam, 0 ) switch { 3 or 4 => "1hp", 5 or 7 => "2hr", 6 => "2ha", 8 => "2hh", 9 => "2hl", _ => null };
+			// The first-person animation set by the weapon's animation type: fists, one- and two-handed melee, guns,
+			// grenades, land mines and dropped mines
+			var prefix = (int)BitConverter.ToUInt32( dnam, 0 ) switch
+			{
+				0 => "h2h", 1 => "1hm", 2 => "2hm", 3 or 4 => "1hp", 5 or 7 => "2hr", 6 => "2ha", 8 => "2hh", 9 => "2hl",
+				10 => "1gt", 11 => "1lm", 12 => "1md", _ => null,
+			};
 			if ( prefix is null || ReadWeapon( file, record ) is not { Player: { } player } stats ) continue;
 
 			var gunModel = $"meshes\\{(player.FirstPersonModel ?? "").TrimStart( '\\' )}";
@@ -450,7 +463,26 @@ public sealed partial class GameMount : BaseGameMount
 		var clips = new List<(string, string, bool)>();
 		void Add( string clip, string file, bool loop ) { if ( file is not null ) clips.Add( (clip, file, loop) ); }
 
-		Add( "idle", Kf( "aim" ), true );
+		Add( "idle", Kf( "aim" ) ?? Kf( "idle" ), true );
+
+		// Melee and fists swing right and left, and have a power attack; grenades throw; mines are put down
+		if ( prefix is "h2h" or "1hm" or "2hm" )
+		{
+			Add( "fire", Kf( "attackright_a" ) ?? Kf( "attackleft_a" ), false );
+			Add( "fire2", Kf( "attackleft_a" ) ?? Kf( "attackright_a" ), false );
+			Add( "power", Kf( "attackpower" ) ?? Kf( "attackforwardpower" ), false );
+			Add( "equip", Kf( "equip" ), false );
+			Add( "unequip", Kf( "unequip" ), false );
+			return clips;
+		}
+		if ( prefix is "1gt" or "1lm" or "1md" )
+		{
+			Add( "fire", prefix == "1gt" ? Kf( "attackthrow" ) : Kf( "placemine" ), false );
+			Add( "equip", Kf( "equip" ), false );
+			Add( "unequip", Kf( "unequip" ), false );
+			return clips;
+		}
+
 		Add( "sights", Kf( "aimis" ), true );
 
 		var attack = dnam.Length > 41 ? dnam[41] switch
