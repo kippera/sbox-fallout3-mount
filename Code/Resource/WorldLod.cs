@@ -34,7 +34,7 @@ public sealed class WorldLod : Component
 	}
 
 	/// <summary>Distant water's blocks, in cells: big enough to be few, small enough not to cover much dry land.</summary>
-	const int WaterBlockCells = 1;
+	const int WaterBlockCells = 16;
 
 	/// <summary>The distant water's tiles, by cell: each switched off while its cell's own water is built (see OnUpdate).</summary>
 	readonly List<(int X, int Y, GameObject Tile)> waterTiles = new();
@@ -64,7 +64,9 @@ public sealed class WorldLod : Component
 		{
 			var go = new GameObject( root, false, $"Water {bx},{by}" );
 			waterTiles.Add( (bx, by, go) );
-			go.WorldPosition = GameMount.ToEngine( new Vector3( (bx + 0.5f) * size, (by + 0.5f) * size, height - 6f ) );
+			// Well under a loaded cell's own water: floating things never reach it (two bodies a few units apart shook
+			// them between the two), and from afar the drop doesn't show
+			go.WorldPosition = GameMount.ToEngine( new Vector3( (bx + 0.5f) * size, (by + 0.5f) * size, height - 48f ) );
 			go.WorldRotation = Rotation.Identity;
 			var water = go.AddComponent<WaterBody>();
 			water.Size = new Vector2( size, size ) * GameMount.Scale;
@@ -158,14 +160,6 @@ public sealed class WorldLod : Component
 		nextCheck = 0.5f;
 		var streamer = Streamer();
 
-		// Distant water gives way to a cell's own: two bodies of water a few units apart at one spot floated things in
-		// both, and they shook between the two
-		if ( streamer.IsValid() )
-			foreach ( var (x, y, tile) in waterTiles )
-			{
-				bool show = !streamer.HasOwnWater( x, y );
-				if ( tile.IsValid() && tile.Enabled != show ) tile.Enabled = show;
-			}
 
 		foreach ( var (x, y, block) in blocks )
 		{

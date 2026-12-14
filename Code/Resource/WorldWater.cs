@@ -21,10 +21,10 @@ internal static class WorldWater
 	/// <summary>One tinted copy of the engine's water material per WATR record, shared by every cell using it.</summary>
 	static readonly Dictionary<uint, Material> materials = new();
 
-	public static void Add( GameObject cellRoot, WorldEntry world, CellEntry cell, int x, int y, float? minLandHeight )
+	public static GameObject Add( GameObject cellRoot, WorldEntry world, CellEntry cell, int x, int y, float? minLandHeight )
 	{
-		if ( cellRoot is null || world is null || cell is null ) return;
-		if ( Height( world, cell, minLandHeight ) is not { } height ) return;
+		if ( cellRoot is null || world is null || cell is null ) return null;
+		if ( Height( world, cell, minLandHeight ) is not { } height ) return null;
 
 		// Set up while disabled: the water builds its surface and volume when enabled
 		var go = new GameObject( cellRoot, false, "Water" );
@@ -45,6 +45,7 @@ internal static class WorldWater
 		if ( MaterialFor( type ) is { } material ) water.Material = material;
 
 		go.Enabled = true;
+		return go;
 	}
 
 	/// <summary>

@@ -81,6 +81,9 @@ public sealed class WorldStreamer : Component
 		/// <summary>The cell's water surface, in game units, if it has water.</summary>
 		public float? Water;
 
+		/// <summary>The cell's own water, made only near (every water body costs the GPU a surface of its own).</summary>
+		public GameObject WaterObject;
+
 		public Task<CellData> Read;
 		public GameObject Objects;
 		public bool Building;
@@ -109,7 +112,7 @@ public sealed class WorldStreamer : Component
 	bool navigation;
 
 	/// <summary>Whether a cell's own land and water are built, and it has water.</summary>
-	public bool HasOwnWater( int x, int y ) => slots.TryGetValue( (x, y), out var slot ) && slot.HasTerrain && slot.Water is not null;
+	public bool HasOwnWater( int x, int y ) => slots.TryGetValue( (x, y), out var slot ) && slot.WaterObject.IsValid();
 
 	/// <summary>Whether a cell is fully built: its land, water and every object.</summary>
 	public bool IsLoaded( int x, int y ) => slots.TryGetValue( (x, y), out var slot ) && slot.Live && !slot.Parked;
@@ -161,6 +164,7 @@ public sealed class WorldStreamer : Component
 		GroundFirst( focus );
 		Queue( focus );
 		Build( focus );
+		foreach ( var slot in slots.Values ) UpdateWater( slot, Distance( slot.X, slot.Y, focus ) );
 		PublishLoaded( focus[0] );
 	}
 
@@ -397,7 +401,6 @@ public sealed class WorldStreamer : Component
 		}
 		world.Cells.TryGetValue( (slot.X, slot.Y), out var cell );
 		// A cell without land (open sea) lies at the world's default land height, under its default water
-		WorldEnvironment.AddCellWater( root, world, cell, slot.X, slot.Y, slot.MinHeight ?? world.DefaultLand );
 		slot.Water = cell is null ? null : WorldWater.Height( world, cell, slot.MinHeight ?? world.DefaultLand );
 		if ( mesh is null ) return;
 
@@ -425,6 +428,26 @@ public sealed class WorldStreamer : Component
 			collider.Static = true;
 		}
 		else slot.Mesh = mesh;
+	}
+
+	/// <summary>
+	/// A cell's own water near the players (within one cell of the objects), gone again further out, where the distant
+	/// water stands in: Point Lookout is all sea, and a water body for every cell of the land's ring cost the frame rate.
+	/// </summary>
+	void UpdateWater( Slot slot, int distance )
+	{
+		if ( !slot.HasTerrain || slot.Water is null ) return;
+		bool wanted = distance <= LoadRadius + 1;
+		if ( wanted && !slot.WaterObject.IsValid() )
+		{
+			world.Cells.TryGetValue( (slot.X, slot.Y), out var cell );
+			slot.WaterObject = WorldEnvironment.AddCellWater( RootOf( slot ), world, cell, slot.X, slot.Y, slot.MinHeight ?? world.DefaultLand );
+		}
+		else if ( !wanted && slot.WaterObject.IsValid() && distance > LoadRadius + 2 )
+		{
+			slot.WaterObject.Destroy();
+			slot.WaterObject = null;
+		}
 	}
 
 	/// <summary>Physics for land built only to be seen, now that someone may walk on it.</summary>

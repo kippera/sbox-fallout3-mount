@@ -199,7 +199,7 @@ public sealed class WorldEnvironment : Component
 	/// Water over one streamed cell, made as a child of the cell so it goes when the cell does. See
 	/// <see cref="WorldWater"/>; <paramref name="cell"/> is null for a grid square with no CELL record.
 	/// </summary>
-	internal static void AddCellWater( GameObject cellRoot, WorldEntry world, CellEntry cell, int x, int y, float? minLandHeight ) =>
+	internal static GameObject AddCellWater( GameObject cellRoot, WorldEntry world, CellEntry cell, int x, int y, float? minLandHeight ) =>
 		WorldWater.Add( cellRoot, world, cell, x, y, minLandHeight );
 
 	/// <summary>Cameras come and go (players join, a camera is made late), so every one is checked now and then.</summary>
