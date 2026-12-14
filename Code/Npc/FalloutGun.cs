@@ -220,15 +220,16 @@ public sealed class FalloutGun : BaseCombatWeapon
 	/// <summary>The holder's own attack animation (a third-person swing or throw), as the engine's melee weapons start it.</summary>
 	void HolderAttack( bool power = false )
 	{
-		if ( HolderRenderer is not { } holder ) return;
-		if ( Kind == WeaponKind.Melee )
+		if ( HolderRenderer is { } holder && Kind == WeaponKind.Melee )
 		{
 			bool twoHanded = HoldType == "melee_two_handed";
 			// The citizen's handedness: 0 both hands, 1 the right
 			holder.Set( "holdtype_handedness", twoHanded ? 0 : 1 );
 			holder.Set( "holdtype_attack", SwingVariant( twoHanded, power ) );
 		}
-		holder.Set( "b_attack", true );
+		// The attack gesture through the engine's own path (for melee swings and launches): set by hand it's overwritten
+		// each frame by the weapon's queued gestures
+		ShootEffects();
 	}
 
 	/// <summary>
