@@ -175,7 +175,7 @@ internal sealed class CreaturePrefab( string modelPath, string skeleton, float s
 
 		// The skeleton's projectile nodes, which mark where each of its guns fires from
 		var muzzles = creature.Renderer.Model is { } body
-			? body.Bones.AllBones.Select( b => b.Name ).Where( n => n.StartsWith( "ProjectileNode", StringComparison.OrdinalIgnoreCase ) ).ToList()
+			? body.Bones.AllBones.Select( b => b.Name ).Where( n => n.TrimStart( '#' ).StartsWith( "ProjectileNode", StringComparison.OrdinalIgnoreCase ) ).ToList()
 			: new List<string>();
 
 		foreach ( var w in stats.Weapons.Where( w => !w.Melee && w.Prefix is not null && w.Damage > 0 ) )

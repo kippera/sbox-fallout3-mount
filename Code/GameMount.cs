@@ -1240,7 +1240,9 @@ public sealed partial class GameMount : BaseGameMount
 		// Refraction shapes bend the view behind them (heat haze, shock spheres): their own mode, whatever their alpha says
 		if ( surface.Refraction ) return 5;
 		const int One = 0, Zero = 1, SourceColour = 2, DestinationColour = 4;
-		if ( !surface.AlphaBlend ) return 0;
+		// An unlit effect card that isn't fully opaque (a nuke's smoke at alpha 0, faded in by its animation) blends even
+		// with blending switched off; drawn solid, the Fat Man's cloud was a white mushroom
+		if ( !surface.AlphaBlend ) return surface.Unlit && surface.Alpha < 0.999f ? 1 : 0;
 		int source = surface.BlendSource, destination = surface.BlendDestination;
 		if ( (source == DestinationColour && destination == Zero) || (source == Zero && destination == SourceColour) ) return 3;
 		if ( destination == One ) return 2;

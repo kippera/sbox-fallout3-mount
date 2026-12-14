@@ -154,8 +154,12 @@ public sealed class FalloutGun : BaseCombatWeapon
 	/// <summary>The muzzle of the gun as drawn: its projectile node, else the gun's own origin.</summary>
 	public override Transform GetMuzzleTransform()
 	{
-		if ( ViewModel.IsValid() && ViewModel.GetComponent<SkinnedModelRenderer>() is { } rig && rig.TryGetBoneTransform( "ProjectileNode", out var muzzle ) )
+		// "##ProjectileNode" on guns whose parts the animations show and hide (the Gatling laser)
+		if ( ViewModel.IsValid() && ViewModel.GetComponent<SkinnedModelRenderer>() is { } rig
+			&& (rig.TryGetBoneTransform( "ProjectileNode", out var muzzle ) || rig.TryGetBoneTransform( "##ProjectileNode", out muzzle )) )
 			return muzzle;
+		// No muzzle node: just ahead of and under the eye rather than the weapon's origin (the holder's feet)
+		if ( ViewModel.IsValid() ) { var ray = AimRay; return new Transform( ray.Position + ray.Forward * 24f + Vector3.Down * 6f, Rotation.LookAt( ray.Forward ) ); }
 		return base.GetMuzzleTransform();
 	}
 

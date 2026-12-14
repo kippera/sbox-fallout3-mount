@@ -128,13 +128,20 @@ public sealed class CreatureNpc : BaseCombatNpc
 			sinceHitSound = 0;
 		}
 
-		// Flinch, unless it's in the middle of a swing
-		if ( Health >= 1 && attacking <= 0 && !string.IsNullOrEmpty( RecoilMotion ) && Game.Random.Float() < 0.5f )
+		// Flinch, unless it's mid-swing: always at a hit that takes a real share of its health, only now and then at a
+		// lesser one, and not again straight away, so a fast-firing gun doesn't hold it stunned
+		float taken = damage.AcceptedDamage;
+		bool heavy = MaxHealth > 0 && taken >= MaxHealth * 0.15f;
+		if ( Health >= 1 && attacking <= 0 && !string.IsNullOrEmpty( RecoilMotion ) && sinceFlinch > 1.5f
+			&& (heavy || Game.Random.Float() < 0.15f) )
 		{
 			recoiling = 0.5f;
+			sinceFlinch = 0;
 			Restart( RecoilMotion, looping: false );
 		}
 	}
+
+	TimeSince sinceFlinch = 10f;
 
 	internal bool IsAttacking => attacking > 0;
 
