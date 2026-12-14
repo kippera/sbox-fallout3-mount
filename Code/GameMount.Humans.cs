@@ -50,15 +50,40 @@ public sealed partial class GameMount
 		return form;
 	}
 
-	/// <summary>The items an inventory holds (CNTO), leveled lists resolved to one of their items.</summary>
+	/// <summary>
+	/// The items an inventory holds (CNTO), leveled lists resolved to one of their items, or to all of them for a list
+	/// flagged "use all" (LVLF 0x4: an armour and its helmet together).
+	/// </summary>
 	IEnumerable<(EsmFile File, EsmRecord Record)> Inventory( EsmFile file, EsmRecord holder, uint seed )
 	{
 		int slot = 0;
 		foreach ( var (type, data) in holder.Fields )
 		{
 			if ( type != "CNTO" || data.Length < 4 ) continue;
-			if ( Leveled( Form( file, BinaryPrimitives.ReadUInt32LittleEndian( data ) ), seed + (uint)slot++ * 31u ) is { } item ) yield return item;
+			foreach ( var item in Expand( Form( file, BinaryPrimitives.ReadUInt32LittleEndian( data ) ), seed + (uint)slot++ * 31u, 0 ) ) yield return item;
 		}
+	}
+
+	IEnumerable<(EsmFile File, EsmRecord Record)> Expand( (EsmFile File, EsmRecord Record)? form, uint seed, int depth )
+	{
+		if ( form is not { } found || depth > 8 ) yield break;
+		if ( found.Record.Type is not ("LVLI" or "LVLN" or "LVLC") ) { yield return found; yield break; }
+		bool all = found.Record.Field( "LVLF" ) is { Length: >= 1 } flags && (flags[0] & 0x4) != 0;
+		var entries = found.Record.Fields.Where( f => f.Type == "LVLO" && f.Data.Length >= 8 )
+			.Select( f => BinaryPrimitives.ReadUInt32LittleEndian( f.Data.AsSpan( 4 ) ) ).ToList();
+		if ( entries.Count == 0 ) yield break;
+		if ( !all )
+		{
+			// One entry, picked by the seed, a level at a time (a list inside may be "use all")
+			uint mixed = (seed + (uint)depth * 0x9E3779B9u) * 2654435761u;
+			foreach ( var one in Expand( Form( found.File, entries[(int)((mixed >> 8) % (uint)entries.Count)] ), seed, depth + 1 ) ) yield return one;
+			yield break;
+		}
+		int i = 0;
+		foreach ( var (type, data) in found.Record.Fields )
+			if ( type == "LVLO" && data.Length >= 8 )
+				foreach ( var each in Expand( Form( found.File, BinaryPrimitives.ReadUInt32LittleEndian( data.AsSpan( 4 ) ) ), seed + (uint)++i * 977u, depth + 1 ) )
+					yield return each;
 	}
 
 	static string Text( byte[] data ) =>

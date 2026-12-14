@@ -67,7 +67,11 @@ internal sealed class CreaturePrefab( string modelPath, string skeleton, float s
 		float scale = armed?.Height ?? 1f;
 		var bounds = armed is { Human: true } ? new BBox( new Vector3( -14f, -14f, 0f ), new Vector3( 14f, 14f, 70f ) * scale ) : model.Bounds;
 		var title = stats.Title;
-		var preview = armed is { Human: true, Parts.Count: > 0 } ? armed.Parts[^1].Path : modelPath;
+		// The spawn menu stands a thing on the floor by its preview model's lowest point: a person's is the piece reaching
+		// lowest (the body or the outfit), not the hair, which stood them in the ground up to the neck
+		var preview = armed is { Human: true, Parts.Count: > 0 }
+			? armed.Parts.Select( p => (p.Path, Low: Model.Load( p.Path ) is { IsError: false } m ? m.Bounds.Mins.z : float.MaxValue) ).MinBy( p => p.Low ).Path
+			: modelPath;
 		var builder = new PrefabBuilder().WithName( Path ).WithMetadata( "Title", title )
 			.WithMetadata( "Group", Host.Title ).WithMetadata( "PreviewModel", preview );
 

@@ -41,15 +41,16 @@ public sealed class FalloutItem : Component, Component.IPressable
 		{
 			case ItemKind.Weapon:
 				{
-					if ( mount.WeaponPrefab( Record ) is not { } prefab || Inventory( user ) is not { } inventory ) return false;
+					if ( mount.WeaponPrefab( Record ) is not { } prefab ) { Log.Warning( $"Fallout 3 item: {Title} ({Record:x8}) has no weapon to give" ); return false; }
+					if ( Inventory( user ) is not { } inventory ) { Log.Warning( $"Fallout 3 item: {user.Name} has no inventory to take {Title}" ); return false; }
 					if ( inventory.Pickup( prefab, -1 ) is null ) { Log.Warning( $"Fallout 3 item: couldn't add {prefab}" ); return false; }
 					break;
 				}
 			case ItemKind.Ammo:
 				{
-					if ( mount.Ammo( Record ) is not { } ammo || Inventory( user ) is not { } inventory ) return false;
-					if ( mount.AmmoType( Record ) is not { } type ) return false;
-					if ( GiveAmmo( inventory, type, ammo.Amount ) <= 0 ) return false;
+					if ( mount.Ammo( Record ) is not { } ammo || Inventory( user ) is not { } inventory ) { Log.Warning( $"Fallout 3 item: no ammo record or inventory for {Title} ({Record:x8})" ); return false; }
+					if ( mount.AmmoType( Record ) is not { } type ) { Log.Warning( $"Fallout 3 item: no ammo type for {Title} ({Record:x8})" ); return false; }
+					if ( GiveAmmo( inventory, type, ammo.Amount ) <= 0 ) { Log.Warning( $"Fallout 3 item: the inventory took none of {ammo.Amount} {Title} ({type.ResourcePath})" ); return false; }
 					sound = ammo.PickupSound;
 					break;
 				}

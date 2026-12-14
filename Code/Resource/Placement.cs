@@ -50,6 +50,8 @@ internal static class Placement
 	}
 
 	/// <summary>Makes a placed weapon, ammo box or aid item usable where it lies (<see cref="FalloutItem"/>).</summary>
+	static readonly HashSet<uint> unusable = new();
+
 	public static void AttachItem( GameObject go, GameMount.BaseForm form, uint record, uint placedId = 0 )
 	{
 		var kind = form.Type switch
@@ -60,7 +62,11 @@ internal static class Placement
 			_ => (FalloutItem.ItemKind?)null,
 		};
 		if ( kind is null || !go.IsValid() || GameMount.Current is not { } mount ) return;
-		if ( kind == FalloutItem.ItemKind.Weapon && mount.WeaponPrefab( record ) is null ) return;
+		if ( kind == FalloutItem.ItemKind.Weapon && mount.WeaponPrefab( record ) is null )
+		{
+			lock ( unusable ) if ( unusable.Add( record ) ) Log.Info( $"Fallout 3: placed weapon {form.Name} ({record:x8}) has no player version; it can't be taken" );
+			return;
+		}
 
 		// Something to aim the use button at: an item model without a physics shape of its own (many of the game's
 		// guns) got no collider, and couldn't be taken
