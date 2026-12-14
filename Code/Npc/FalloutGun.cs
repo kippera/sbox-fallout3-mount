@@ -20,6 +20,9 @@ public sealed class FalloutGun : BaseCombatWeapon
 	/// <summary>The gun's own model, for third person.</summary>
 	[Property] public string WorldModelPath { get; set; }
 
+	/// <summary>The gun's model as it lies in the world, shown only while nobody holds it.</summary>
+	[Property] public GameObject Dropped { get; set; }
+
 	/// <summary>Sounds the first-person animations make, as "clip|seconds|SOUN id" (a reload's magazine out, in, chamber).</summary>
 	[Property] public List<string> MotionKeys { get; set; } = [];
 
@@ -90,6 +93,7 @@ public sealed class FalloutGun : BaseCombatWeapon
 	protected override void OnUpdate()
 	{
 		base.OnUpdate();
+		if ( Dropped.IsValid() && Dropped.Enabled == IsHeld ) Dropped.Enabled = !IsHeld;
 		if ( IsProxy ) return;
 		Aiming = IsHeld && Input.Down( "attack2" ) && !IsReloading;
 	}

@@ -37,6 +37,19 @@ internal sealed class WeaponPrefab( WeaponStats stats, string prefix, string rig
 			weapon.WorldModelPath = worldModel;
 			weapon.HoldType = HoldFor( prefix );
 
+			// Loose in the world (spawned, dropped): the gun's own model, falling and settling, picked up with use. The
+			// engine weapon turns the physics off while it's held; the model hides then (FalloutGun)
+			if ( !string.IsNullOrEmpty( worldModel ) && Model.Load( worldModel ) is { IsError: false } loose )
+			{
+				var dropped = new GameObject( go, true, "Dropped" );
+				dropped.AddComponent<ModelRenderer>().Model = loose;
+				var box = go.AddComponent<BoxCollider>();
+				box.Center = loose.Bounds.Center;
+				box.Scale = loose.Bounds.Size.ComponentMax( 2f );
+				go.AddComponent<Rigidbody>();
+				weapon.Dropped = dropped;
+			}
+
 			// Fire rate: the record's shots a second, held down for automatics, a click each for the rest
 			weapon.PrimaryAutomatic = stats.Automatic;
 			weapon.PrimaryDelay = Math.Clamp( 1f / MathF.Max( stats.Rate, 0.1f ), 0.04f, 4f );
