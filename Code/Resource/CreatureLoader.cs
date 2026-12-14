@@ -13,7 +13,8 @@ namespace Fallout;
 /// clips are picked from its thousands, and walks with a weapon raised are made from two (see <see cref="Clip"/>).</param>
 /// <param name="texture">A texture that replaces each piece's own (a race's skin on the shared body).</param>
 internal sealed class CreatureLoader( string skeleton, string[] parts, float size = 1f, bool ragdoll = true,
-	IReadOnlyList<CreatureLoader.Clip> clips = null, string texture = null, bool animate = true, string hiddenShape = null ) : ResourceLoader<GameMount>
+	IReadOnlyList<CreatureLoader.Clip> clips = null, string texture = null, bool animate = true, string hiddenShape = null,
+	FaceGen.Face face = null, IReadOnlyDictionary<string, string> remap = null ) : ResourceLoader<GameMount>
 {
 	/// <summary>
 	/// An animation to bake: <see cref="File"/>, with <see cref="Overlay"/>'s upper body (spine, arms, head, weapon)
@@ -26,7 +27,7 @@ internal sealed class CreatureLoader( string skeleton, string[] parts, float siz
 	{
 		type = ResourceType.Model;
 		return ragdoll && name.Equals( "living.vmdl", StringComparison.OrdinalIgnoreCase )
-			? new CreatureLoader( skeleton, parts, size, false, clips, texture, animate, hiddenShape ) { Flags = ResourceFlags.DeveloperOnly }
+			? new CreatureLoader( skeleton, parts, size, false, clips, texture, animate, hiddenShape, face, remap ) { Flags = ResourceFlags.DeveloperOnly }
 			: null;
 	}
 
@@ -95,7 +96,9 @@ internal sealed class CreatureLoader( string skeleton, string[] parts, float siz
 			if ( part.StartsWith( "fx", StringComparison.OrdinalIgnoreCase ) ) continue;
 			var file = PartFile( folder, part );
 			if ( !Host.Exists( file ) ) continue;
-			AddPart( builder, new Nif( Host.Read( file ) ), bones, byName, ref bounds );
+			// A head piece takes the person's face shape from the morphs beside it
+			var egm = face is not null && Host.Exists( System.IO.Path.ChangeExtension( file, ".egm" ) ) ? Host.Read( System.IO.Path.ChangeExtension( file, ".egm" ) ) : null;
+			AddPart( builder, new Nif( Host.Read( file ) ), bones, byName, ref bounds, egm );
 		}
 
 		// A skeleton made to carry other models' pieces (a human's body, clothes and head, merged onto its bones) has
@@ -129,7 +132,17 @@ internal sealed class CreatureLoader( string skeleton, string[] parts, float siz
 		return new Transform( ToEngine( p.Translation ), Rotation.LookAt( forward, up ) );
 	}
 
-	void AddPart( ModelBuilder builder, Nif part, List<Bone> bones, Dictionary<string, int> byName, ref BBox bounds )
+	/// <summary>A texture path as shapes and records name it, for comparing: lower case, without "data\" or "textures\".</summary>
+	internal static string TextureKey( string texture )
+	{
+		if ( string.IsNullOrWhiteSpace( texture ) ) return null;
+		var key = texture.Replace( '/', '\\' ).TrimStart( '\\' ).ToLowerInvariant();
+		if ( key.StartsWith( "data\\" ) ) key = key[5..];
+		if ( key.StartsWith( "textures\\" ) ) key = key[9..];
+		return key;
+	}
+
+	void AddPart( ModelBuilder builder, Nif part, List<Bone> bones, Dictionary<string, int> byName, ref BBox bounds, byte[] egm = null )
 	{
 		// The part has its own copy of the bones it uses; place them all so shapes can be found
 		// Rigid pieces hang under a node named after the skeleton bone they ride on. The part file's copy of that node
@@ -160,6 +173,7 @@ internal sealed class CreatureLoader( string skeleton, string[] parts, float siz
 		{
 			var geometry = part.ReadGeometry( dataBlock );
 			if ( geometry is null || geometry.Triangles.Count == 0 ) continue;
+			if ( egm is not null ) FaceGen.Shape( egm, geometry.Vertices, face );
 
 			// Leave out the gore caps that only show on a severed limb
 			if ( skinBlock >= 0 && part.DismemberCaps( skinBlock ) is { Count: > 0 } caps )
@@ -206,6 +220,8 @@ internal sealed class CreatureLoader( string skeleton, string[] parts, float siz
 
 			var surface = part.ReadSurface( o.Properties );
 			if ( !string.IsNullOrEmpty( texture ) && !string.IsNullOrEmpty( surface.Diffuse ) ) surface = surface with { Diffuse = texture };
+			// Bare skin on clothes (arms out of a vest) is the person's own
+			else if ( remap is not null && TextureKey( surface.Diffuse ) is { } key && remap.TryGetValue( key, out var ownSkin ) ) surface = surface with { Diffuse = ownSkin };
 			var material = Host.GetMaterial( surface );
 
 			var vertices = new Vertex[count];

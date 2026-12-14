@@ -1181,6 +1181,8 @@ public sealed partial class GameMount : BaseGameMount
 	internal string TexturePath( string texture )
 	{
 		if ( string.IsNullOrWhiteSpace( texture ) ) return null;
+		// A texture made here (a person's skin) is named by its mounted path already
+		if ( texture.StartsWith( "mount://", StringComparison.OrdinalIgnoreCase ) ) return texture;
 		var file = texture.Replace( '/', '\\' ).TrimStart( '\\' );
 		if ( file.StartsWith( "data\\", StringComparison.OrdinalIgnoreCase ) ) file = file[5..];
 		if ( !file.StartsWith( "textures\\", StringComparison.OrdinalIgnoreCase ) ) file = $"textures\\{file}";

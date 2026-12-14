@@ -457,6 +457,10 @@ static class Program
 					if ( shown++ >= (Environment.GetEnvironmentVariable( "RECORDS_MAX" ) is { } mx ? int.Parse( mx ) : 4) ) break;
 					var fields = (List<(string, byte[])>)Get( rec, "Fields" );
 					Console.WriteLine( $"  {parts[0]} {edid} {(uint)Get( rec, "FormId" ):x8}: " + string.Join( " ", fields.Select( f => f.Item2.Length > 1 && f.Item2[^1] == 0 && f.Item2[..^1].All( c => c >= 32 && c < 127 ) ? $"{f.Item1.Replace( "\0", "0" )}'{System.Text.Encoding.ASCII.GetString( f.Item2, 0, f.Item2.Length - 1 )}'" : f.Item2.Length <= 24 ? $"{f.Item1.Replace( "\0", "0" )}[{BitConverter.ToString( f.Item2 )}]" : $"{f.Item1.Replace( "\0", "0" )}({f.Item2.Length})" ) ) );
+					if ( Environment.GetEnvironmentVariable( "RECORDS_FLOATS" ) is { Length: > 0 } floatFields )
+						foreach ( var (ft, fd) in fields )
+							if ( floatFields.Split( ',' ).Contains( ft ) )
+								Console.WriteLine( $"     {ft}: " + string.Join( " ", Enumerable.Range( 0, fd.Length / 4 ).Select( i => BitConverter.ToSingle( fd, i * 4 ).ToString( "0.####", System.Globalization.CultureInfo.InvariantCulture ) ) ) );
 					if ( parts[0] == "IMAD" && asm.GetType( "Fallout.ImageGrade", true ).GetMethod( "FromModifier", BF ) is { } fromModifier )
 						Console.WriteLine( $"     grade: {fromModifier.Invoke( null, new object[] { rec } )}" );
 					if ( parts[0] == "IMAD" && Environment.GetEnvironmentVariable( "IMAD_TRACKS" ) is { Length: > 0 } )
@@ -1483,6 +1487,76 @@ static class Program
 		if ( Environment.GetEnvironmentVariable( "LIST_FILES" ) is { Length: > 0 } listing )
 		{
 			foreach ( var k in files.Keys.Where( k => listing.Split( '|' ).All( part => k.Contains( part, StringComparison.OrdinalIgnoreCase ) ) ) ) Console.WriteLine( "file " + k );
+			return 0;
+		}
+
+		// FACE=<NPC editor id> OUT=<dir>: that person's face through the mount's FaceGen: skin.ppm (their head texture),
+		// base.obj and shaped.obj (the head mesh before and after their face shape)
+		if ( Environment.GetEnvironmentVariable( "FACE" ) is { Length: > 0 } faceId && Environment.GetEnvironmentVariable( "OUT" ) is { Length: > 0 } faceOut )
+		{
+			var esmT = asm.GetType( "Fallout.Formats.EsmFile", true );
+			var recT = asm.GetType( "Fallout.Formats.EsmRecord", true );
+			var mastersF = (string[])asm.GetType( "Fallout.GameMount", true ).GetField( "Masters", BF ).GetValue( null );
+			var esm = Activator.CreateInstance( esmT, BF, null, new object[] { File.OpenRead( Path.Combine( game, "Data", "Fallout3.esm" ) ), "Fallout3.esm", mastersF }, null );
+			var recs = ((IList)esmT.GetMethod( "ReadTopGroups" ).Invoke( esm, new object[] { new HashSet<string> { "NPC_", "RACE" } } )).Cast<object>().ToList();
+			string Edid( object r ) => (string)recT.GetMethod( "String" ).Invoke( r, new object[] { "EDID" } );
+			string Kind( object r ) => (string)recT.GetField( "Type" ).GetValue( r );
+			byte[] Fld( object r, string f ) => (byte[])recT.GetMethod( "Field" ).Invoke( r, new object[] { f } );
+			byte[] Arc( string k ) => (byte[])read.Invoke( files[k], new object[] { k } );
+			var npc = recs.First( r => Kind( r ) == "NPC_" && Edid( r ) == faceId );
+			uint raceId = BitConverter.ToUInt32( Fld( npc, "RNAM" ), 0 );
+			var race = recs.First( r => Kind( r ) == "RACE" && (uint)recT.GetField( "FormId" ).GetValue( r ) == raceId );
+			bool female = (BitConverter.ToUInt32( Fld( npc, "ACBS" ), 0 ) & 1) != 0;
+			Console.WriteLine( $"face of {faceId}: race {Edid( race )} female {female}" );
+			var fg = asm.GetType( "Fallout.Formats.FaceGen", true );
+			var face = fg.GetMethod( "Of", BF ).Invoke( null, new object[] { race, female, npc } );
+
+			var decoded = asm.GetType( "Fallout.Formats.DdsPixels", true ).GetMethod( "Decode", BF )
+				.Invoke( null, new object[] { Arc( female ? @"textures\characters\female\headhuman.dds" : @"textures\characters\male\headhuman.dds" ) } );
+			int w = (int)decoded.GetType().GetField( "Item1" ).GetValue( decoded ), h = (int)decoded.GetType().GetField( "Item2" ).GetValue( decoded );
+			var pixels = (Array)decoded.GetType().GetField( "Item3" ).GetValue( decoded );
+			Console.WriteLine( "coloured " + fg.GetMethod( "Colour", BF ).Invoke( null, new object[] { Arc( @"meshes\characters\head\headhuman.egt" ), pixels, w, h, face } ) );
+			var pt = pixels.GetType().GetElementType();
+			FieldInfo pr = pt.GetField( "r" ), pg = pt.GetField( "g" ), pb = pt.GetField( "b" );
+			using ( var ppm = File.Create( Path.Combine( faceOut, "skin.ppm" ) ) )
+			{
+				var header = System.Text.Encoding.ASCII.GetBytes( $"P6 {w} {h} 255\n" );
+				ppm.Write( header );
+				var bytes = new byte[w * h * 3];
+				for ( int i = 0; i < w * h; i++ )
+				{
+					var px = pixels.GetValue( i );
+					bytes[i * 3] = (byte)pr.GetValue( px ); bytes[i * 3 + 1] = (byte)pg.GetValue( px ); bytes[i * 3 + 2] = (byte)pb.GetValue( px );
+				}
+				ppm.Write( bytes );
+			}
+
+			var headFile = female ? @"meshes\characters\head\headfemale.nif" : @"meshes\characters\head\headhuman.nif";
+			var headNif = Activator.CreateInstance( nifType, BF, null, new object[] { Arc( headFile ) }, null );
+			var egmBytes = Arc( Path.ChangeExtension( headFile, ".egm" ) );
+			int nblocks = ((Array)nifType.GetProperty( "Blocks" ).GetValue( headNif )).Length;
+			for ( int i = 0; i < nblocks; i++ )
+			{
+				if ( !(bool)nifType.GetMethod( "IsShape" ).Invoke( null, new object[] { (string)nifType.GetMethod( "TypeOf" ).Invoke( headNif, new object[] { i } ) } ) ) continue;
+				var args2 = new object[] { i, 0, 0 };
+				nifType.GetMethod( "ReadObject" ).Invoke( headNif, args2 );
+				var geometry = nifType.GetMethod( "ReadGeometry" ).Invoke( headNif, new object[] { (int)args2[1] } );
+				var verts = (Array)geometry.GetType().GetField( "Vertices" ).GetValue( geometry );
+				var tris = (IList)geometry.GetType().GetField( "Triangles" ).GetValue( geometry );
+				var vt = verts.GetType().GetElementType();
+				string Obj()
+				{
+					var sb = new System.Text.StringBuilder();
+					object M( object o, string n ) => o.GetType().GetField( n )?.GetValue( o ) ?? o.GetType().GetProperty( n )?.GetValue( o );
+					foreach ( var v in verts ) sb.Append( FormattableString.Invariant( $"v {M( v, "x" )} {M( v, "y" )} {M( v, "z" )}\n" ) );
+					foreach ( var tri in tris ) sb.Append( $"f {(int)tri.GetType().GetField( "Item1" ).GetValue( tri ) + 1} {(int)tri.GetType().GetField( "Item2" ).GetValue( tri ) + 1} {(int)tri.GetType().GetField( "Item3" ).GetValue( tri ) + 1}\n" );
+					return sb.ToString();
+				}
+				File.WriteAllText( Path.Combine( faceOut, "base.obj" ), Obj() );
+				Console.WriteLine( $"shaped {verts.Length} vertices: " + fg.GetMethod( "Shape", BF ).Invoke( null, new object[] { egmBytes, verts, face } ) );
+				File.WriteAllText( Path.Combine( faceOut, "shaped.obj" ), Obj() );
+				break;
+			}
 			return 0;
 		}
 
