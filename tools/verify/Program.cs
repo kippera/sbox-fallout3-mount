@@ -389,6 +389,57 @@ static class Program
 		uint DestinationOf( object refFile, object record ) =>
 			field.Invoke( record, new object[] { "XTEL" } ) is byte[] xtel && xtel.Length >= 4 ? (uint)global.Invoke( refFile, new object[] { BitConverter.ToUInt32( xtel, 0 ) } ) : 0;
 
+		// REGIONS=1: the Wasteland's weather regions, their areas' extent, and which wins at a few places
+		if ( Environment.GetEnvironmentVariable( "REGIONS" ) is { Length: > 0 } )
+		{
+			var regions = new List<(string Name, int Priority, uint Weather, List<float[]> Areas)>();
+			foreach ( var master in masters )
+			{
+				var path = Path.Combine( game, "Data", master );
+				if ( !File.Exists( path ) ) continue;
+				var file = Activator.CreateInstance( esmType, BF, null, new object[] { File.OpenRead( path ), master, masters }, null );
+				foreach ( var rec in (IList)esmType.GetMethod( "ReadTopGroups" ).Invoke( file, new object[] { new HashSet<string> { "REGN" } } ) )
+				{
+					var fields = (List<(string, byte[])>)Get( rec, "Fields" );
+					var wn = fields.FirstOrDefault( f => f.Item1 == "WNAM" ).Item2;
+					if ( wn is null || (uint)global.Invoke( file, new object[] { BitConverter.ToUInt32( wn, 0 ) } ) != 0x3C ) continue;
+					var areas = new List<float[]>(); int prio = -1; uint weather = 0; bool wb = false;
+					foreach ( var (ft, fd) in fields )
+					{
+						if ( ft == "RPLD" ) areas.Add( Enumerable.Range( 0, fd.Length / 4 ).Select( i => BitConverter.ToSingle( fd, i * 4 ) ).ToArray() );
+						else if ( ft == "RDAT" ) { wb = BitConverter.ToUInt32( fd, 0 ) == 3; if ( wb ) prio = fd[5]; }
+						else if ( ft == "RDWT" && wb )
+						{
+							weather = (uint)global.Invoke( file, new object[] { BitConverter.ToUInt32( fd, 0 ) } );
+							for ( int at = 0; at + 8 <= fd.Length; at += 12 )
+								Console.WriteLine( $"  entry {(uint)global.Invoke( file, new object[] { BitConverter.ToUInt32( fd, at ) } ):x8} chance {BitConverter.ToInt32( fd, at + 4 )} rdat {BitConverter.ToString( fields.First( f => f.Item1 == "RDAT" ).Item2 )}" );
+						}
+					}
+					if ( weather == 0 ) continue;
+					var name = (string)recordType.GetMethod( "String" ).Invoke( rec, new object[] { "EDID" } );
+					regions.Add( (name, prio, weather, areas) );
+					var xs = areas.SelectMany( a => a.Where( ( v, i ) => i % 2 == 0 ) ).ToList(); var ys = areas.SelectMany( a => a.Where( ( v, i ) => i % 2 == 1 ) ).ToList();
+					Console.WriteLine( $"  region {name} prio {prio} weather {weather:x8} areas {areas.Count} x {xs.Min():0}..{xs.Max():0} y {ys.Min():0}..{ys.Max():0}" );
+				}
+			}
+			bool Inside( float[] poly, float px, float py )
+			{
+				bool inside = false; int n = poly.Length / 2;
+				for ( int i = 0, j = n - 1; i < n; j = i++ )
+				{
+					float ax = poly[i * 2], ay = poly[i * 2 + 1], bx = poly[j * 2], by = poly[j * 2 + 1];
+					if ( (ay > py) != (by > py) && px < (bx - ax) * (py - ay) / (by - ay) + ax ) inside = !inside;
+				}
+				return inside;
+			}
+			foreach ( var (px, py) in new[] { (-3000f, -22000f), (46538f, -29723f), (10871f, 7401f), (-60000f, 60000f), (0f, 0f) } )
+			{
+				var best = regions.Where( r => r.Areas.Any( a => Inside( a, px, py ) ) ).OrderByDescending( r => r.Priority ).FirstOrDefault();
+				Console.WriteLine( $"  at {px},{py}: {best.Name ?? "(none)"}" );
+			}
+			return;
+		}
+
 		// RECORDS=TYPE[:EDIDfilter]: the fields of a few records of a type (sizes, short ones in hex)
 		if ( Environment.GetEnvironmentVariable( "RECORDS" ) is { Length: > 0 } spec )
 		{
@@ -406,6 +457,11 @@ static class Program
 					if ( shown++ >= (Environment.GetEnvironmentVariable( "RECORDS_MAX" ) is { } mx ? int.Parse( mx ) : 4) ) break;
 					var fields = (List<(string, byte[])>)Get( rec, "Fields" );
 					Console.WriteLine( $"  {parts[0]} {edid} {(uint)Get( rec, "FormId" ):x8}: " + string.Join( " ", fields.Select( f => f.Item2.Length <= 24 ? $"{f.Item1.Replace( "\0", "0" )}[{BitConverter.ToString( f.Item2 )}]" : $"{f.Item1.Replace( "\0", "0" )}({f.Item2.Length})" ) ) );
+					if ( parts[0] == "IMAD" && asm.GetType( "Fallout.ImageGrade", true ).GetMethod( "FromModifier", BF ) is { } fromModifier )
+						Console.WriteLine( $"     grade: {fromModifier.Invoke( null, new object[] { rec } )}" );
+					if ( parts[0] == "IMAD" && Environment.GetEnvironmentVariable( "IMAD_TRACKS" ) is { Length: > 0 } )
+						foreach ( var (ft, fd) in fields )
+							if ( ft != "EDID" ) Console.WriteLine( $"     {(ft[0] < 32 ? $"x{(int)ft[0]:x2}" : ft[0].ToString())}{ft[1..]}: " + string.Join( " ", Enumerable.Range( 0, fd.Length / 4 ).Select( i => $"{BitConverter.ToSingle( fd, i * 4 ):0.###}" ) ) );
 					if ( parts[0] == "IMGS" && fields.FirstOrDefault( f => f.Item1 == "DNAM" ).Item2 is { Length: >= 100 } dn )
 						Console.WriteLine( "     floats: " + string.Join( " ", Enumerable.Range( 0, dn.Length / 4 ).Select( i => $"{i * 4}:{BitConverter.ToSingle( dn, i * 4 ):0.###}" ) ) );
 				}

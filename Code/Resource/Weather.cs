@@ -30,6 +30,34 @@ internal readonly record struct ImageGrade( float Saturation, float Contrast, fl
 			Color.Lerp( a.Tint, b.Tint, t ), L( a.TintAmount, b.TintAmount ) );
 	}
 
+	/// <summary>
+	/// A weather's image space modifier (IMAD): keyed tracks, one field each, named by their first character, the
+	/// track's number for its multiplier and that plus 0x40 for its value. Tracks 17 to 20 are the cinematic ones
+	/// (saturation, contrast, contrast's middle, brightness); TNAM keys the tint (time, red, green, blue, amount). A
+	/// weather holds its modifier still, so each is read at its first key.
+	/// </summary>
+	public static ImageGrade? FromModifier( EsmRecord imad )
+	{
+		float Track( int index )
+		{
+			foreach ( var (type, data) in imad.Fields )
+				if ( type is { Length: 4 } && type.EndsWith( "IAD" ) && type[0] == (char)(0x40 + index) && data is { Length: >= 8 } )
+					return BinaryPrimitives.ReadSingleLittleEndian( data.AsSpan( 4 ) ) is var v && float.IsFinite( v ) && v > 0f ? v : 1f;
+			return 1f;
+		}
+		var tint = Color.White;
+		float amount = 0f;
+		if ( imad.Field( "TNAM" ) is { Length: >= 20 } tnam )
+		{
+			float F( int at ) => BinaryPrimitives.ReadSingleLittleEndian( tnam.AsSpan( at ) ) is var v && float.IsFinite( v ) ? v : 0f;
+			tint = new Color( F( 4 ), F( 8 ), F( 12 ) );
+			amount = Math.Clamp( F( 16 ), 0f, 1f );
+		}
+		// A contrast far from 1 (the oasis sunset's 0.05) is a track this reading has wrong rather than a grey screen
+		float contrast = Track( 18 ) is var c && c is >= 0.5f and <= 1.5f ? c : 1f;
+		return new ImageGrade( Track( 17 ), contrast, Track( 20 ), tint, amount );
+	}
+
 	public static ImageGrade? Read( byte[] dnam )
 	{
 		if ( dnam is not { Length: >= 128 } ) return null;
@@ -98,15 +126,24 @@ internal static class Weather
 	}
 
 	/// <summary>
-	/// The weather's colour grade at an hour: its four image spaces ("\0IAD": sunrise, day, sunset, night) blended
+	/// The weather's colour grade at an hour: its four image spaces ("\0IAD" to "\x03IAD": sunrise, day, sunset, night) blended
 	/// across the day as its colours are.
 	/// </summary>
 	static ImageGrade GradeOf( GameMount host, (EsmFile File, EsmRecord Record) weather, float[] times, float hour )
 	{
-		var spaces = weather.Record.Fields.Where( f => f.Type == "\0IAD" && f.Data is { Length: >= 4 } )
-			.Select( f => weather.File.Global( BinaryPrimitives.ReadUInt32LittleEndian( f.Data ) ) ).ToList();
-		if ( spaces.Count < 4 ) return ImageGrade.None;
-		ImageGrade At( int phase ) => host.Form( spaces[phase] ) is { Record.Type: "IMGS" } imgs && ImageGrade.Read( imgs.Record.Field( "DNAM" ) ) is { } grade ? grade : ImageGrade.None;
+		// The fields are "\0IAD", "\x01IAD", "\x02IAD" and "\x03IAD", the first character the time of day
+		var spaces = new uint[4];
+		foreach ( var (type, data) in weather.Record.Fields )
+			if ( type is { Length: 4 } && type.EndsWith( "IAD" ) && type[0] < 4 && data is { Length: >= 4 } )
+				spaces[type[0]] = weather.File.Global( BinaryPrimitives.ReadUInt32LittleEndian( data ) );
+		if ( spaces.Any( s => s == 0 ) ) return ImageGrade.None;
+		// Each names an image space modifier (IMAD), or in places a whole image space (IMGS)
+		ImageGrade At( int phase ) => host.Form( spaces[phase] ) switch
+		{
+			{ Record.Type: "IMAD" } imad when ImageGrade.FromModifier( imad.Record ) is { } grade => grade,
+			{ Record.Type: "IMGS" } imgs when ImageGrade.Read( imgs.Record.Field( "DNAM" ) ) is { } grade => grade,
+			_ => ImageGrade.None,
+		};
 		var (phase, next, weight) = Phases( times, Wrap( hour ) );
 		return ImageGrade.Blend( At( phase ), At( next ), 1f - weight );
 	}

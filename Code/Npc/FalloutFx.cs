@@ -146,13 +146,16 @@ internal static class FalloutFx
 		if ( parts.Length < 6 ) return;
 		float P( int i ) => float.TryParse( parts[i], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var v ) ? v : 8f;
 
-		if ( !decalDefinitions.TryGetValue( parts[0] + "|" + parts[1], out var definition ) )
+		// The game's decal textures are sheets of four marks, two by two, and a hit leaves one of them
+		int quarter = Game.Random.Int( 0, 3 );
+		var key = $"{parts[0]}|{parts[1]}|{quarter}";
+		if ( !decalDefinitions.TryGetValue( key, out var definition ) )
 		{
-			definition = mount.TextureNamed( parts[0] ) is { } colour
-				? new DecalDefinition { ColorTexture = colour, NormalTexture = mount.TextureNamed( parts[1] ),
+			definition = Quarter( mount.TextureNamed( parts[0] ), quarter ) is { } colour
+				? new DecalDefinition { ColorTexture = colour, NormalTexture = Quarter( mount.TextureNamed( parts[1] ), quarter ),
 					Width = (P( 2 ) + P( 3 )) * 0.5f * GameMount.Scale, Height = (P( 4 ) + P( 5 )) * 0.5f * GameMount.Scale }
 				: null;
-			decalDefinitions[parts[0] + "|" + parts[1]] = definition;
+			decalDefinitions[key] = definition;
 		}
 		if ( definition is null ) return;
 
@@ -169,6 +172,22 @@ internal static class FalloutFx
 		decal.Scale = Game.Random.Float( P( 2 ), MathF.Max( P( 2 ), P( 3 ) ) ) / middle;
 		decal.Rotation = Game.Random.Float( 0f, 360f );
 		decal.Transient = true;
+	}
+
+	/// <summary>One quarter of a two-by-two texture sheet (0 top left, 1 top right, 2 bottom left, 3 bottom right).</summary>
+	static Texture Quarter( Texture sheet, int quarter )
+	{
+		if ( sheet is null || sheet.Width < 2 || sheet.Height < 2 ) return sheet;
+		try
+		{
+			int w = sheet.Width / 2, h = sheet.Height / 2;
+			var rect = new Rect( (quarter % 2) * w, (quarter / 2) * h, w, h );
+			return sheet.GetBitmap( 0 )?.Crop( rect )?.ToTexture( true ) ?? sheet;
+		}
+		catch ( Exception )
+		{
+			return sheet;
+		}
 	}
 
 	/// <summary>An explosion: its model, both its sounds, and a bright flash the size of the blast.</summary>
