@@ -383,7 +383,48 @@ internal sealed class ViewModelLoader( string gunModel, IReadOnlyList<(string Cl
 
 	Sequence Read( string file )
 	{
+		var sequence = Parse( file );
+		if ( sequence is not null ) HoldMissing( sequence );
+		return sequence;
+	}
+
+	Sequence Parse( string file )
+	{
 		try { return Host.Exists( file ) ? NifAnimation.Read( new Nif( Host.Read( file ) ) ) : null; }
 		catch ( Exception e ) { Log.Warning( e, $"Couldn't read {file}" ); return null; }
+	}
+
+	/// <summary>Nodes a clip may leave unanimated that must still be posed: the gun, and the camera it's seen from.</summary>
+	static readonly string[] HeldNodes = ["Weapon", "Camera1st"];
+
+	Dictionary<string, KeyTrack> held;
+
+	/// <summary>
+	/// The game leaves a node where the last animation put it when the next doesn't move it: the heavy weapons' aim
+	/// (2hhaim) poses neither the gun nor the camera, and shows the gun where its equip or attack left it. A clip
+	/// without them holds them as another clip starts: the attack (the gun raised), else the aim, sights, equip, reload.
+	/// Left at the skeleton's rest, the minigun and flamer hung out of sight until they fired.
+	/// </summary>
+	void HoldMissing( Sequence sequence )
+	{
+		if ( held is null )
+		{
+			held = new( StringComparer.OrdinalIgnoreCase );
+			foreach ( var name in new[] { "fire", "idle", "sights", "equip", "reload" } )
+			{
+				if ( clips.FirstOrDefault( c => c.Clip == name ).File is not { } file || Parse( file ) is not { } donor ) continue;
+				foreach ( var node in HeldNodes )
+				{
+					if ( held.ContainsKey( node ) || !donor.Tracks.TryGetValue( node, out var track ) ) continue;
+					var (position, rotation) = track.Sample( donor.Start );
+					if ( position is null && rotation is null ) continue;
+					held[node] = new KeyTrack { Position = position, Rotation = rotation };
+				}
+			}
+		}
+		// Only clips that leave the gun itself unposed (the rifles' aim leaves just the camera, and looks right as it is)
+		if ( sequence.Tracks.ContainsKey( "Weapon" ) ) return;
+		foreach ( var (node, track) in held )
+			if ( !sequence.Tracks.ContainsKey( node ) ) sequence.Tracks[node] = track;
 	}
 }

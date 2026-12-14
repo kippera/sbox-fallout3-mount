@@ -448,7 +448,7 @@ static class Program
 		// ITEMS=1: aid items and their effects, ammo records
 		if ( Environment.GetEnvironmentVariable( "ITEMS" ) is { Length: > 0 } )
 		{
-			var wantedTypes = new HashSet<string> { "ALCH", "MGEF", "AMMO", "PROJ", "EXPL" };
+			var wantedTypes = new HashSet<string> { "ALCH", "MGEF", "AMMO", "PROJ", "EXPL", "WEAP", "SOUN" };
 			var all = new List<object>();
 			foreach ( var master in masters )
 			{
@@ -468,6 +468,20 @@ static class Program
 			{
 				var type = (string)Get( rec, "Type" );
 				if ( type == "AMMO" ) { if ( shown++ % 10 == 0 ) Console.WriteLine( $"  AMMO {S( rec, "EDID" )} '{S( rec, "FULL" )}' DATA {BitConverter.ToString( F( rec, "DATA" ) ?? new byte[0] )} model {S( rec, "MODL" )}" ); continue; }
+				if ( type == "WEAP" && Environment.GetEnvironmentVariable( "WEAP_NAME" ) is { } wn && (S( rec, "EDID" ) ?? "").Contains( wn, StringComparison.OrdinalIgnoreCase ) )
+				{
+					var dn = F( rec, "DNAM" );
+					string Snd( string f )
+					{
+						if ( F( rec, f ) is not { Length: >= 4 } b ) return "-";
+						uint id = (uint)global.Invoke( file, new object[] { BitConverter.ToUInt32( b, 0 ) } );
+						var s = all.Cast<(object, object)>().Select( x => x.Item2 ).FirstOrDefault( x => (uint)Get( x, "FormId" ) == id );
+						var sd = s is null ? null : F( s, "SNDD" ) ?? F( s, "SNDX" );
+						return s is null ? $"{id:x8}?" : $"{S( s, "EDID" )}[{S( s, "FNAM" )} flags {(sd is { Length: > 4 } ? BitConverter.ToUInt32( sd, 4 ) : 0):x}]";
+					}
+					Console.WriteLine( $"  WEAP {S( rec, "EDID" )} anim {(dn is { Length: > 41 } ? BitConverter.ToUInt32( dn, 0 ) : 0)} attackAnim {(dn is { Length: > 41 } ? dn[41] : 0)} flags {(dn is { Length: > 12 } ? dn[12] : 0):x} flags2 {(dn is { Length: >= 60 } ? BitConverter.ToUInt32( dn, 56 ) : 0):x} rate {(dn is { Length: >= 92 } ? BitConverter.ToSingle( dn, 88 ) : 0)} DNAMlen {dn?.Length}" );
+					foreach ( var f in new[] { "SNAM", "XNAM", "NAM7", "TNAM", "UNAM", "NAM6", "NAM9", "NAM8", "WMS1", "WMS2" } ) Console.WriteLine( $"     {f}: {Snd( f )}" );
+				}
 				if ( type == "PROJ" && (S( rec, "EDID" ) ?? "").Contains( Environment.GetEnvironmentVariable( "PROJ_NAME" ) ?? "\u0001", StringComparison.OrdinalIgnoreCase ) )
 				{
 					var pd = F( rec, "DATA" );
@@ -1353,6 +1367,8 @@ static class Program
 				var qt = q.GetType();
 				float s = (float)qt.GetField( "Start" ).GetValue( q ), e = (float)qt.GetField( "Stop" ).GetValue( q );
 				Console.WriteLine( $"sequence '{qt.GetField( "Name" ).GetValue( q )}' cycle {qt.GetField( "Cycle" ).GetValue( q )} {s:0.00}-{e:0.00}" );
+				foreach ( DictionaryEntry vis in (IDictionary)qt.GetField( "Visibility" ).GetValue( q ) )
+					Console.WriteLine( $"   visibility {vis.Key}: {string.Join( " ", ((IEnumerable)vis.Value).Cast<object>().Select( k => k.ToString() ) )}" );
 				foreach ( DictionaryEntry kv in (IDictionary)qt.GetField( "Tracks" ).GetValue( q ) )
 				{
 					var sample = kv.Value.GetType().GetMethod( "Sample" );
