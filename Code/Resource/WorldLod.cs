@@ -64,9 +64,10 @@ public sealed class WorldLod : Component
 		{
 			var go = new GameObject( root, false, $"Water {bx},{by}" );
 			waterTiles.Add( (bx, by, go) );
-			// Well under a loaded cell's own water: floating things never reach it (two bodies a few units apart shook
-			// them between the two), and from afar the drop doesn't show
-			go.WorldPosition = GameMount.ToEngine( new Vector3( (bx + 0.5f) * size, (by + 0.5f) * size, height - 48f ) );
+			// A hair under a loaded cell's own water: floating things touch both and the engine floats them on either,
+			// so the two must be all but one surface (6 units apart they shook, 48 apart a second surface showed
+			// underwater); the hair keeps the two from flickering through each other
+			go.WorldPosition = GameMount.ToEngine( new Vector3( (bx + 0.5f) * size, (by + 0.5f) * size, height - 1f ) );
 			go.WorldRotation = Rotation.Identity;
 			var water = go.AddComponent<WaterBody>();
 			water.Size = new Vector2( size, size ) * GameMount.Scale;
