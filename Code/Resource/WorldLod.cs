@@ -28,8 +28,46 @@ public sealed class WorldLod : Component
 	protected override void OnStart()
 	{
 		if ( Application.IsDedicatedServer ) return;
-		if ( GameMount.Current is not { } host || host.World( World ) is not { EditorId: { Length: > 0 } edid } ) return;
+		if ( GameMount.Current is not { } host || host.World( World ) is not { EditorId: { Length: > 0 } edid } world ) return;
+		AddDistantWater( world );
 		_ = Load( host, edid.ToLowerInvariant() );
+	}
+
+	/// <summary>Distant water's blocks, in cells: big enough to be few, small enough not to cover much dry land.</summary>
+	const int WaterBlockCells = 4;
+
+	/// <summary>
+	/// Water to the horizon, as the game draws it past the loaded cells (bUseWaterLOD): a plane at the world's distant
+	/// water height (WRLD NAM4) over every block of cells that has water at about that height, a little under it so a
+	/// loaded cell's own water draws over it, and shallow so walking a dry dip near it isn't swimming.
+	/// </summary>
+	void AddDistantWater( WorldEntry world )
+	{
+		float height = world.LodWaterHeight != 0f ? world.LodWaterHeight : world.DefaultWater;
+		var blocks = world.Cells.Values
+			.Where( c => c.WaterHeight is { } h && float.IsFinite( h ) && MathF.Abs( h - height ) < 64f )
+			.Select( c => (X: (int)MathF.Floor( c.X / (float)WaterBlockCells ), Y: (int)MathF.Floor( c.Y / (float)WaterBlockCells )) )
+			.Distinct().ToList();
+		if ( blocks.Count == 0 ) return;
+
+		var material = WorldWater.MaterialFor( world.Water );
+		float size = WaterBlockCells * 4096f;
+		var root = new GameObject( GameObject, true, "Distant water" );
+		root.NetworkMode = NetworkMode.Never;
+		root.Flags |= GameObjectFlags.NotSaved;
+		foreach ( var (bx, by) in blocks )
+		{
+			var go = new GameObject( root, false, $"Water {bx},{by}" );
+			go.WorldPosition = GameMount.ToEngine( new Vector3( (bx + 0.5f) * size, (by + 0.5f) * size, height - 6f ) );
+			go.WorldRotation = Rotation.Identity;
+			var water = go.AddComponent<WaterBody>();
+			water.Size = new Vector2( size, size ) * GameMount.Scale;
+			water.Depth = 32f * GameMount.Scale;
+			water.Waves = false;
+			water.Reflections = WaterBody.ReflectionType.ScreenSpace;
+			if ( material is not null ) water.Material = material;
+			go.Enabled = true;
+		}
 	}
 
 	async Task Load( GameMount host, string edid )
@@ -80,7 +118,7 @@ public sealed class WorldLod : Component
 		var go = new GameObject( GameObject, true, System.IO.Path.GetFileNameWithoutExtension( file ) );
 		go.NetworkMode = NetworkMode.Never;
 		go.Flags |= GameObjectFlags.NotSaved;
-		go.WorldPosition = new Vector3( 0, 0, terrain ? -LodDrop * GameMount.Scale : 0f );
+		go.WorldPosition = Vector3.Zero;
 		go.WorldRotation = Rotation.Identity;
 
 		// Shadows from miles away would only cost; there is no collider, nobody walks on the distance
@@ -88,7 +126,20 @@ public sealed class WorldLod : Component
 		renderer.Model = model;
 		renderer.RenderType = ModelRenderer.ShadowRenderType.Off;
 
-		if ( terrain ) return;
+		if ( terrain )
+		{
+			// Sunk only where the loaded land is (the shader, by distance from the camera), so it never floats far
+			// things over it: fully under the loaded square, its own height a little past it
+			int loaded = Streamer()?.LoadRadius ?? 2;
+			float cell = 4096f * GameMount.Scale;
+			var range = new Vector2( (loaded + 1f) * cell, (loaded + 1.6f) * cell );
+			foreach ( var material in model.Materials )
+			{
+				material.Set( "g_flLodDrop", LodDrop * GameMount.Scale );
+				material.Set( "g_vLodDropRange", range );
+			}
+			return;
+		}
 		blocks.Add( (x, y, go) );
 		go.Enabled = !AnyLoaded( Streamer(), x, y );
 	}

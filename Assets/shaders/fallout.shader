@@ -49,10 +49,24 @@ struct PixelInput
 #if ( PROGRAM == VFX_PROGRAM_VS )
 #include "sbox/vertex.slangh"
 
+// Distant land sinks under the land that's loaded around the camera and rises to its own height beyond it, as the
+// game's does, so far rocks and buildings (which don't sink) sit on it instead of floating over it. Zero elsewhere.
+float g_flLodDrop < Default( 0.0 ); Range( 0.0, 10000.0 ); >;
+// Fully sunk within the first distance (square distance, in engine units: the loaded cells are a square), at its
+// own height past the second
+float2 g_vLodDropRange < Default2( 6000.0, 8000.0 ); >;
+
 [shader( "vertex" )] PixelInput MainVs( VertexInput v )
 {
 	PixelInput i = ProcessVertex( v );
 	i.vFalloutColor = v.vMeshColor;
+	if ( g_flLodDrop > 0.0 )
+	{
+		float2 away = abs( i.vPositionWs.xy - g_vCameraPositionWs.xy );
+		float d = max( away.x, away.y );
+		i.vPositionWs.z -= g_flLodDrop * saturate( ( g_vLodDropRange.y - d ) / max( g_vLodDropRange.y - g_vLodDropRange.x, 1.0 ) );
+		i.vPositionPs = Position3WsToPs( i.vPositionWs );
+	}
 	return FinalizeVertex( i );
 }
 #endif

@@ -590,6 +590,20 @@ static class Program
 
 		if ( !worlds.TryGetValue( 0x3C, out var wasteland ) || !persistentRefs.TryGetValue( 0x3C, out var outer ) ) return;
 		var cells = (IDictionary)Get( wasteland, "Cells" );
+		{
+			float lodWater = (float)Get( wasteland, "LodWaterHeight" ), defWater = (float)Get( wasteland, "DefaultWater" );
+			float h = lodWater != 0 ? lodWater : defWater;
+			int withWater = 0, atLod = 0;
+			var waterBlocks = new HashSet<(int, int)>();
+			foreach ( DictionaryEntry e in cells )
+			{
+				var wh = (float?)Get( e.Value, "WaterHeight" );
+				if ( wh is not { } w || !float.IsFinite( w ) || Math.Abs( w ) > 1e30f ) continue;
+				withWater++;
+				if ( Math.Abs( w - h ) < 64f ) { atLod++; waterBlocks.Add( ((int)Math.Floor( (int)Get( e.Value, "X" ) / 4f ), (int)Math.Floor( (int)Get( e.Value, "Y" ) / 4f )) ); }
+			}
+			Console.WriteLine( $"  distant water: LOD height {lodWater}, default {defWater}; cells with water {withWater}, at the LOD height {atLod}, blocks {waterBlocks.Count}" );
+		}
 
 		// Every Wasteland object, temporary and persistent, against the archives
 		int placedTotal = 0, rawRefs = 0, withModel = 0, trees = 0, missingModel = 0, noModel = 0, unknownBase = 0, multiPart = 0, failed = 0;
