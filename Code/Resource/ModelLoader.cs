@@ -145,8 +145,9 @@ internal sealed class ModelLoader( string file, bool exact = false, int shape = 
 			var o = nif.ReadObject( block, out int dataBlock, out int skinBlock );
 			if ( o.Hidden || (o.Name?.StartsWith( "EditorMarker", StringComparison.OrdinalIgnoreCase ) ?? false) ) return;
 
-			// The game puts a placed object's own place on its model's root, so whatever the file gives the root is lost
-			var placement = parent.Then( depth == 0 ? Nif.Placement.Identity : o.Local );
+			// The game puts a placed object's own place on its model's root, so whatever the file gives the root is lost.
+			// Distant land isn't placed: its blocks keep their place in the world on the root, and that's used.
+			var placement = parent.Then( depth == 0 && !lod ? Nif.Placement.Identity : o.Local );
 			placements[block] = placement;
 
 			foreach ( int child in o.Children ) Visit( child, placement, depth + 1 );
