@@ -639,16 +639,11 @@ public sealed class WorldStreamer : Component
 		return true;
 	}
 
-	/// <summary>
-	/// How a placed object behaves. Loose clutter under the cell's water (planks, crates, debris on a river bed) stays
-	/// where the game put it: the engine's water floats it up into whatever is over it, over and over, which the game
-	/// never does to things at rest.
-	/// </summary>
+	/// <summary>How a placed object behaves: a tree stands still; anything else as its model says.</summary>
 	GameMount.PropKind KindOf( Slot slot, Pending pending )
 	{
 		if ( pending.Form.Type == "TREE" ) return GameMount.PropKind.Static;
 		var kind = host.PlacedModel( pending.Form.Model )?.Kind ?? GameMount.PropKind.Static;
-		if ( kind == GameMount.PropKind.Dynamic && slot.Water is { } water && pending.Item.Position.z < water + 16f ) return GameMount.PropKind.Static;
 		return kind;
 	}
 

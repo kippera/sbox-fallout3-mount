@@ -144,23 +144,29 @@ internal static class Placement
 
 		bool moves = kind == GameMount.PropKind.Dynamic && model.Physics is { Parts.Count: > 0 };
 		collider.Static = !moves;
-		if ( moves ) go.AddComponent<Rigidbody>().MassOverride = Weight( model );
+		if ( moves )
+		{
+			var body = go.AddComponent<Rigidbody>();
+			body.MassOverride = Weight( model );
+			// At rest where the game put it until something disturbs it, as the game's own clutter is
+			body.Sleeping = true;
+		}
 		return go;
 	}
 
 	/// <summary>
-	/// A loose prop's weight from its size and what it's made of, about half its box filled: wood a little lighter than
-	/// water, so a plank floats low and lies flat; metal and stone sink. Worked out from the hull alone, a post weighed
-	/// so little it floated stood up on the water.
+	/// A loose prop's weight from its size and what it's made of: wood a little lighter than water, so a plank floats
+	/// mostly under and lies flat; metal and stone sink. The water lifts by the hull's whole volume, so the weight is
+	/// worked out the same way (from half of it, planks bobbed on the surface like corks).
 	/// </summary>
 	static float Weight( Model model )
 	{
 		var size = model.Bounds.Size;
-		float cubicMetres = MathF.Max( size.x * size.y * size.z, 1f ) * 0.0254f * 0.0254f * 0.0254f * 0.5f;
+		float cubicMetres = MathF.Max( size.x * size.y * size.z, 1f ) * 0.0254f * 0.0254f * 0.0254f;
 		var made = model.Physics?.Surfaces?.FirstOrDefault()?.ResourceName ?? "";
 		float density = made switch
 		{
-			_ when made.Contains( "wood" ) => 650f,
+			_ when made.Contains( "wood" ) => 750f,
 			_ when made.Contains( "metal" ) => 2500f,
 			_ when made.Contains( "glass" ) || made.Contains( "concrete" ) || made.Contains( "rock" ) => 2200f,
 			_ when made.Contains( "flesh" ) => 1000f,
