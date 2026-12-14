@@ -207,10 +207,24 @@ public sealed class FalloutGun : BaseCombatWeapon
 
 	FalloutViewModel View => ViewModel.IsValid() ? ViewModel.GetComponent<FalloutViewModel>() : null;
 
+	/// <summary>
+	/// The citizen's attack variant for a swing (its graph's holdtype_attack, 0 to 8): 0 one-handed, 1 two-handed, 2 a
+	/// power attack. Which variant looks like which swing isn't named in the graph; these are a first try.
+	/// </summary>
+	public static float SwingVariant( bool twoHanded, bool power ) => power ? 2f : twoHanded ? 1f : 0f;
+
 	/// <summary>The holder's own attack animation (a third-person swing or throw), as the engine's melee weapons start it.</summary>
-	void HolderAttack()
+	void HolderAttack( bool power = false )
 	{
-		if ( HolderRenderer is { } holder ) holder.Set( "b_attack", true );
+		if ( HolderRenderer is not { } holder ) return;
+		if ( Kind == WeaponKind.Melee )
+		{
+			bool twoHanded = HoldType == "melee_two_handed";
+			// The citizen's handedness: 0 both hands, 1 the right
+			holder.Set( "holdtype_handedness", twoHanded ? 0 : 1 );
+			holder.Set( "holdtype_attack", SwingVariant( twoHanded, power ) );
+		}
+		holder.Set( "b_attack", true );
 	}
 
 	/// <summary>
@@ -223,7 +237,7 @@ public sealed class FalloutGun : BaseCombatWeapon
 		var clip = power ? "power" : (leftNext ? "fire2" : "fire");
 		leftNext = !power && !leftNext;
 		View?.PlayAttack( clip );
-		HolderAttack();
+		HolderAttack( power );
 		if ( Gun.Effects is { FireSound: > 0 } fx ) GameMount.Current?.Play( fx.FireSound, GameObject );
 
 		After( clip, power ? 0.55f : 0.3f, () =>
