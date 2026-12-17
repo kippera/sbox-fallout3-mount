@@ -4,7 +4,7 @@ set -euo pipefail
 
 project="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 sbox="${SBOX_DIR:-$HOME/.local/share/Steam/steamapps/common/sbox}"
-game="${FALLOUT3_DIR:-/run/media/kipper/2tb/SteamLibrary/steamapps/common/Fallout 3 goty}"
+game="${FALLOUT3_DIR:-$HOME/.local/share/Steam/steamapps/common/Fallout 3 goty}"
 
 [ -f "$sbox/bin/managed/ProjectBuild.dll" ] || { echo "s&box not found at $sbox (set SBOX_DIR)" >&2; exit 1; }
 command -v dotnet >/dev/null || { echo "A system 'dotnet' is needed to launch s&box's build tool" >&2; exit 1; }

@@ -1,50 +1,112 @@
 # Fallout 3 mount for s&box
 
-Lets s&box load Fallout 3 (Game of the Year or original, Steam apps 22370 / 22300) from your own installed copy,
-read at runtime. Nothing from the game is stored in this repo. Mount ident: `fallout3`.
+Lets [s&box](https://sbox.game/) load **Fallout 3** (Game of the Year Edition or the original, Steam apps 22370 / 22300)
+from your own installed copy, converted at runtime. Nothing from the game is stored in this repository, so you need
+to own and install Fallout 3 yourself. The mount's ident is `fallout3`.
 
-Only the official archives are read (`Fallout - Meshes/Textures/Misc.bsa` and each DLC's `Main.bsa`), in load order,
-so mods in the Data folder don't leak in.
+Only the official archives are read (the `Fallout - *.bsa` files and each DLC's), in load order, so mods in the Data
+folder don't leak in.
 
-## What it mounts (step 1)
+> Status: a personal project, actively changing, and unofficial: not made or endorsed by Facepunch or Bethesda. It's
+> built and tested on Linux. Expect rough edges.
 
-| Path | What |
-| --- | --- |
-| `mount://fallout3/meshes/<path>.vmdl` | Every NIF model as a static prop; skinned ones (armour, bodies) in their bind pose |
-| `mount://fallout3/textures/<path>.vtex` | Every DDS texture |
-| `mount://fallout3/creatures/<name>.vmdl` | Every distinct creature (135) as a skinned ragdoll, from the creature records in the master files |
-| `mount://fallout3/cells/<editor id>.scene` | Every interior cell (637 with DLC): placed objects with exact collision, lights, the cell's ambient and fill light, a start at its entry marker |
+## What it mounts
 
-Distant LOD models, markers and sky meshes are loadable but hidden from the spawn list. Models are drawn with their
-diffuse texture and alpha testing; normal maps, glow, specular and vertex colours aren't used yet. Small props collide
-as a convex hull so they can be thrown around; anything over about 2.5 m uses its real shape.
+- **Every model and texture** (`mount://fallout3/meshes/...`, `textures/...`) as spawnable props. Clutter falls and
+  settles with the game's own physics weights. Corpses are ragdolls. Animated and effect models play their own
+  animations: fires, steam, glowing signs.
+- **Interior cells as scenes**: every interior with lights, sounds, doors and load doors between cells. The player's
+  inventory and the world's state carry across doors.
+- **The exterior worlds** (the Capital Wasteland, Point Lookout, The Pitt and the DLC worlds):
+  - Streamed around the player: real land out to four cells, objects out to two, and the game's own distant land
+    and buildings beyond.
+  - Water, time of day, the game's weather and colour grading for each region.
+- **Creatures** as NPCs that fight with their own attacks, sounds and voice lines.
+- **People**: every named NPC with their race, FaceGen face and skin, hair, clothes and weapon. Super mutants carry
+  their weapons the same way.
+- **Weapons** you can use: guns, melee weapons, grenades and mines, with the game's first-person animations on the
+  Sandbox arms, ammo types, sounds, projectiles, effects, decals and scopes.
+- **Items** to pick up: placed weapons, ammo boxes, food, drink and medicine.
 
-Large props (over about 2.5 m) collide as up to 256 thin slabs following their surface, so they can move and still
-be walked into. Creatures get one physics body per bone the game gave collision (capsules, spheres, boxes, hulls from
-its Havok data) joined by limited ball joints to the nearest physical ancestor; the game's own hinge and cone limits
-aren't read yet.
+## Installation
 
-Next: interior cells as scenes (from `Fallout3.esm`), then characters, then the exterior.
+You need:
 
-## Notes on the formats
+- **s&box**, installed through Steam.
+- **Fallout 3** (GOTY or original), installed through Steam on the same machine. The mount finds it through Steam.
+- **A system `dotnet` command** (any recent .NET SDK or runtime). The scripts use it only to launch s&box's own
+  bundled runtime and compiler.
+- **Bash**: Linux or macOS. On Windows, use Git Bash or WSL. The scripts are untested on Windows.
 
-- Materials: diffuse, normal map (its alpha is the specular mask), glow map times emissive colour, environment mask,
-  specular colour and glossiness from NiMaterialProperty, vertex colours when the shader flags ask for them.
-- Placed objects turn by X·Y·Z with each angle clockwise (from the decompiled `NiMatrix3::FromEulerAnglesXYZ`).
-- Dismemberment caps (skin partitions tagged body part 100 and up) are left out.
+Steps:
 
-- BSA 104: folders of files, zlib compressed per file (a size bit flips the archive default); the textures
-  archive also prefixes each file with its name.
-- NIF 20.2.0.7: every block's size is in the header, so unknown blocks are skipped. Rotations are stored row-major
-  and applied as R·v (checked against skinned meshes, where every bone then agrees). Faces wind counter-clockwise.
-- Units: 128 Bethesda units is a six foot character, so 1 unit = 0.5625 inches. Axes are already Z up.
+1. Clone this repository:
+
+   ```bash
+   git clone https://github.com/kippera/sbox-fallout3-mount.git
+   cd sbox-fallout3-mount
+   ```
+
+2. Build and install. This compiles the mount and its shaders with s&box's own compiler and copies the result into
+   `<s&box>/mounts/Fallout3`:
+
+   ```bash
+   tools/install.sh
+   ```
+
+   If s&box isn't in Steam's default library (`~/.local/share/Steam/steamapps/common/sbox`), say where it is:
+
+   ```bash
+   SBOX_DIR="/path/to/steamapps/common/sbox" tools/install.sh
+   ```
+
+3. Start (or restart) s&box. Fallout 3 shows in the mounts list, its maps in the map list (interiors under
+   `cells/`, the worlds under `worlds/`), and its creatures, people, weapons and items in the spawn menu.
+
+**After an s&box update:** if the mount suddenly unmounts, or s&box's log
+(`<s&box>/logs/sbox.log`) shows type-load errors from `[fallout3]`, run `tools/install.sh` again. s&box updates can
+change the engine types a built mount was compiled against.
+
+**To uninstall,** delete `<s&box>/mounts/Fallout3`.
 
 ## Scripts
 
 ```bash
-tools/build.sh      # compile with s&box's own compiler (and the shader) into ./build
-tools/install.sh    # compile and copy into <s&box>/mounts/Fallout3
-tools/verify.sh     # run the readers over every model in the archives, no s&box needed
+tools/build.sh      # compile with s&box's own compiler (and the shaders) into ./build
+tools/install.sh    # build, then copy into <s&box>/mounts/Fallout3
+tools/verify.sh     # offline checks and probes over the game's files, no s&box needed
 ```
 
-`SBOX_DIR` and `FALLOUT3_DIR` override the default locations. To uninstall, delete `<s&box>/mounts/Fallout3`.
+Environment variables:
+
+- `SBOX_DIR` overrides where s&box is.
+- `FALLOUT3_DIR` overrides where the game is, for `verify.sh` only; the mount itself asks Steam.
+- `verify.sh` takes probe variables documented in `tools/verify/Program.cs`, for example
+  `RECORDS=NPC_:ThreeDog`, `DUMP_NIF=<path>`, `LIST_FILES=<folder>`, `FACE=<editor id> OUT=<dir>`.
+
+## Layout
+
+- `Code/Formats`: readers for the game's formats:
+  - BSA archives;
+  - NIF models and KF animations;
+  - ESM master files;
+  - FaceGen morphs;
+  - SpeedTree trees;
+  - DDS textures.
+- `Code/Resource`: the mounted resources: models, creatures and people, weapons, scenes, the world streamer and LOD,
+  weather, water.
+- `Code/Npc`: components for gameplay: creature and person AI, weapons, items, doors, effects.
+- `Assets/shaders`: the material shader. Its blend-mode variants are generated by the build.
+- `docs/MOUNT_LEARNINGS.md`: what building this taught about writing s&box mounts in general.
+
+## Notes on the formats
+
+- **BSA 104:** folders of files, zlib-compressed per file.
+- **NIF 20.2.0.7:** every block's size is in the header, so unknown blocks are skipped. Rotations are row-major,
+  applied as R·v. Faces wind counter-clockwise. A placed object's root transform is ignored, as the game does.
+- **Units:** 1 game unit is 0.5625 inches (128 units is a six-foot character). Axes are already Z up.
+- **FaceGen:** a person's face is their race's FaceGen coordinates plus their own. `.egm` files shape head pieces,
+  and `.egt` files colour face, body and hand textures, with rows stored bottom first.
+- The decompilation at https://github.com/momusdigital/f3_decomp (CC0) was used as a reference for engine behaviour.
+
+Fallout 3 is © Bethesda Softworks / ZeniMax Media. This project contains no game content.
